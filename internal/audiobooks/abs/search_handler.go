@@ -3,7 +3,9 @@ package abs
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -79,6 +81,10 @@ func (h *Handler) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	}
 	limit = min(limit, maxSearchLimit)
 	q := strings.TrimSpace(raw)
+	if lib.MediaType() == models.MediaTypePodcast {
+		h.writePodcastSearch(w, r, lib, access, q, limit)
+		return
+	}
 	books, err := h.deps.MediaStore.SearchAudiobooks(r.Context(), lib.ID, q, limit, access)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "abs search failed", "component", "audiobooks", "library", lib.ID, "err", err)
@@ -86,6 +92,69 @@ func (h *Handler) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, h.searchLists(r.Context(), lib, access, h.absBaseURL(r), q, limit, books))
+}
+
+func (h *Handler) writePodcastSearch(w http.ResponseWriter, r *http.Request, lib AudiobookLibrary, access catalog.AccessFilter, q string, limit int) {
+	ctx := r.Context()
+	shows, err := h.deps.MediaStore.SearchPodcasts(ctx, lib.ID, q, limit, access)
+	if err != nil {
+		absError(w, r, http.StatusInternalServerError, "search podcasts", err)
+		return
+	}
+	items, _, err := h.podcastEpisodePage(ctx, lib, access, PodcastEpisodeQuery{Title: &q, Limit: limit})
+	if err != nil {
+		absError(w, r, http.StatusInternalServerError, "search episodes", err)
+		return
+	}
+	// ABS search includes the show's libraryFiles, but omits the episode list
+	// when computing the nested podcast's size and count.
+	byID := make(map[string]*models.MediaItem, len(shows))
+	for _, show := range shows {
+		byID[show.ContentID] = show
+	}
+	for _, it := range items {
+		byID[it.show.ContentID] = it.show
+	}
+	files, err := h.libraryItemFiles(ctx, slices.Collect(maps.Values(byID)), accessInLibrary(access, lib.ID))
+	if err != nil {
+		absError(w, r, http.StatusInternalServerError, "load podcast files", err)
+		return
+	}
+	expanded := make(map[string]map[string]any, len(byID))
+	for id, show := range byID {
+		li := siloItemToLibraryItem(show, lib, "")
+		li.Media.podcast.count, li.Media.podcast.size = 0, 0
+		root := itemRootPath(files[id])
+		for _, f := range files[id] {
+			li.LibraryFiles = append(li.LibraryFiles, catalogLibraryFile(root, f, fileTypeAudio))
+		}
+		expanded[id] = toWireMap(li)
+	}
+	podcasts := make([]absBookHit, 0, len(shows))
+	for _, show := range shows {
+		podcasts = append(podcasts, absBookHit{expanded[show.ContentID]})
+	}
+	episodes := make([]absBookHit, 0, len(items))
+	for _, it := range items {
+		wire := maps.Clone(expanded[it.show.ContentID])
+		wire["recentEpisode"] = it.episode
+		episodes = append(episodes, absBookHit{wire})
+	}
+	matches, err := h.deps.MediaStore.SearchLibraryGenres(ctx, lib, q, limit, access)
+	if err != nil {
+		absError(w, r, http.StatusInternalServerError, "search genres", err)
+		return
+	}
+	genres := make([]absCountHit, 0, len(matches))
+	for _, g := range matches {
+		genres = append(genres, absCountHit{g.Name, g.Count})
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Podcasts []absBookHit  `json:"podcast"`
+		Episodes []absBookHit  `json:"episodes"`
+		Genres   []absCountHit `json:"genres"`
+		Tags     []absCountHit `json:"tags"`
+	}{podcasts, episodes, genres, []absCountHit{}})
 }
 
 // searchLists runs the name searches beside the book hits and renders the
@@ -103,7 +172,7 @@ func (h *Handler) searchLists(ctx context.Context, lib AudiobookLibrary, access 
 	logFailure("series", err)
 	narrators, err := store.SearchLibraryNarrators(ctx, lib.ID, q, limit, access)
 	logFailure("narrators", err)
-	genres, err := store.SearchLibraryGenres(ctx, lib.ID, q, limit, access)
+	genres, err := store.SearchLibraryGenres(ctx, lib, q, limit, access)
 	logFailure("genres", err)
 
 	// Series books load in one batch and share one files query with the

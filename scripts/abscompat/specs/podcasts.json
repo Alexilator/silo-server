@@ -1,0 +1,39 @@
+{
+ "items": {"show": "Field Notes"},
+ "episodes": {"first": ["show", "Arrival.mp3"], "second": ["show", "Departure.mp3"]},
+ "calls": [
+  {"name": "podcast library totals", "method": "GET", "path": "/api/libraries?include=stats"},
+  {"name": "podcast library stats", "method": "GET", "path": "/api/libraries/{lib}/stats"},
+  {"name": "podcast browse", "method": "GET", "path": "/api/libraries/{lib}/items?minified=1&limit=10"},
+  {"name": "podcast detail", "method": "GET", "path": "/api/items/{show}?expanded=1"},
+  {"name": "episode detail", "method": "GET", "path": "/api/podcasts/{show}/episode/{second}"},
+  {"name": "episode search", "method": "GET", "path": "/api/libraries/{lib}/search?q=Departure"},
+  {"name": "podcast author search", "method": "GET", "path": "/api/libraries/{lib}/search?q=Ada"},
+  {"name": "podcast and episode search", "method": "GET", "path": "/api/libraries/{lib}/search?q=%20"},
+  {"name": "recent episodes", "method": "GET", "path": "/api/libraries/{lib}/recent-episodes?limit=1&page=1"},
+  {"name": "recent episodes without limit", "method": "GET", "path": "/api/libraries/{lib}/recent-episodes"},
+  {"name": "download first episode", "method": "GET", "path": "/api/items/{show}/file/{first_ino}/download", "raw": true, "compareBytes": true},
+  {"name": "download second episode", "method": "GET", "path": "/api/items/{show}/file/{second_ino}/download", "raw": true, "compareBytes": true},
+  {"name": "first episode position", "method": "PATCH", "path": "/api/me/progress/{show}/{first}", "body": {"currentTime": 15, "duration": 60, "progress": 0.25}},
+  {"name": "sync downloaded second episode", "method": "POST", "path": "/api/session/local-all", "body": {
+   "deviceInfo": {"deviceId": "absdiff-reader", "clientName": "absdiff"},
+   "sessions": [{
+    "id": "absdiff-offline-{now}", "userId": "{user}", "libraryId": "{lib}", "libraryItemId": "{show}", "episodeId": "{second}",
+    "mediaType": "podcast", "displayTitle": "Departure", "displayAuthor": "Ada Lab", "mediaPlayer": "AVPlayer",
+    "duration": 120, "playMethod": 3, "timeListening": 43, "startTime": 0, "currentTime": 43,
+    "date": "2025-01-01", "dayOfWeek": "Wednesday", "startedAt": 1735689600000, "updatedAt": 1735689643000
+   }]
+  }},
+  {"name": "second episode offline resume", "method": "GET", "path": "/api/me/progress/{show}/{second}", "capture": {"psecond": "id"}},
+  {"name": "play second episode", "method": "POST", "path": "/api/items/{show}/play/{second}", "body": {"forceDirectPlay": true, "mediaPlayer": "AVPlayer"}, "capture": {"sid": "id"}},
+  {"name": "second episode session bytes", "method": "GET", "path": "/public/session/{sid}/track/1", "raw": true, "compareBytes": true, "auth": false},
+  {"name": "close second episode", "method": "POST", "path": "/api/session/{sid}/close", "body": {"currentTime": 47, "timeListened": 4}},
+  {"name": "first episode resume", "method": "GET", "path": "/api/me/progress/{show}/{first}", "capture": {"pfirst": "id"}},
+  {"name": "second episode resume", "method": "GET", "path": "/api/me/progress/{show}/{second}", "capture": {"psecond": "id"}},
+  {"name": "podcast continue listening", "method": "GET", "path": "/api/libraries/{lib}/personalized"},
+  {"name": "podcast items in progress", "method": "GET", "path": "/api/me/items-in-progress"},
+  {"name": "second episode listening sessions", "method": "GET", "path": "/api/me/item/listening-sessions/{show}/{second}"},
+  {"name": "reset first episode", "method": "DELETE", "path": "/api/me/progress/{pfirst}"},
+  {"name": "second episode after first reset", "method": "GET", "path": "/api/me/progress/{show}/{second}"}
+ ]
+}

@@ -212,7 +212,7 @@ func (r withExtra) Scan(dest ...any) error { return r.Row.Scan(append(dest, r.ex
 // adminSessionsFrom is the session subquery the admin listings read: every
 // session row with its account's username and its book's title.
 const adminSessionsFrom = ` FROM (
-		SELECT s.*, u.username::text AS username, COALESCE(mi.title, '') AS display_title
+		SELECT s.*, u.username::text AS username, COALESCE(s.episode_title, mi.title, '') AS display_title
 		FROM abs_playback_sessions s
 		JOIN users u ON u.id = s.user_id
 		LEFT JOIN media_items mi ON mi.content_id = s.content_id

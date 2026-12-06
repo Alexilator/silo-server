@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -307,6 +309,80 @@ func TestPlaySessionLifecycleFollowsABS(t *testing.T) {
 	c.expect(http.MethodPost, session+"/close", "", http.StatusNotFound, "Not Found")
 	c.expect(http.MethodPost, session+"/sync", `{"currentTime":10}`, http.StatusNotFound, "Not Found")
 	c.expect(http.MethodGet, session, "", http.StatusNotFound, "Not Found")
+}
+
+// An episode's advertised track, its downloaded file and its session capability
+// must all name the same bytes, even when it is not the first file of the show.
+func TestPodcastEpisodePlaybackAndDownload(t *testing.T) {
+	c := newABSRouterClient(t)
+	dir := t.TempDir()
+	var files []*models.MediaFile
+	for i, id := range []string{"first", "second"} {
+		path := filepath.Join(dir, id+".mp3")
+		if err := os.WriteFile(path, []byte(id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, &models.MediaFile{
+			ID: i + 10, ContentID: "show", MediaFolderID: 7, BaseType: "podcast",
+			FilePath: path, ObservedRootPath: dir, FileSize: int64(len(id)), Duration: 300, EpisodeID: id,
+			AudioDetails:   &models.AudioFileDetails{Tags: map[string]string{"date": fmt.Sprintf("2025-01-%02d", i+1)}},
+			PodcastEpisode: &models.Episode{ContentID: id, SeriesID: "show", Title: id, EpisodeNumber: i + 1},
+		})
+	}
+	store := &bookMediaStore{item: &models.MediaItem{ContentID: "show", Title: "Show", Type: "podcast"}, files: files}
+	c.h.deps.MediaStore = store
+	accounts := &downloadAccounts{denied: map[int]bool{}}
+	c.h.SetDownloads(newDownloadService(true, accounts, files...))
+	c.expect(http.MethodPatch, "/api/me/progress/show/first", `{"currentTime":37}`, http.StatusOK, "OK")
+	c.expect(http.MethodPatch, "/api/me/progress/show/second", `{"currentTime":83}`, http.StatusOK, "OK")
+
+	var play struct {
+		ID, EpisodeID, LibraryItemID, MediaType, DisplayTitle string
+		StartTime                                             float64
+		AudioTracks                                           []AudioTrack
+		LibraryItem                                           struct {
+			Media struct{ Episodes []struct{ ID string } }
+		}
+	}
+	body := c.expect(http.MethodPost, "/api/items/show/play/second", `{"forceDirectPlay":true}`, http.StatusOK, "")
+	if err := json.Unmarshal([]byte(body), &play); err != nil {
+		t.Fatal(err)
+	}
+	if play.ID == "" || play.EpisodeID != "second" || play.LibraryItemID != "show" || play.MediaType != "podcast" || play.DisplayTitle != "second" ||
+		play.StartTime != 83 || len(play.AudioTracks) != 1 || play.AudioTracks[0].Metadata.Filename != "second.mp3" {
+		t.Fatalf("unexpected episode session: %s", body)
+	}
+	if episodes := play.LibraryItem.Media.Episodes; len(episodes) != 2 || episodes[0].ID != "first" || episodes[1].ID != "second" {
+		t.Fatalf("show detail lost catalog episode order: %s", body)
+	}
+	track := play.AudioTracks[0].ContentURL
+	c.expect(http.MethodGet, track, "", http.StatusOK, "second")
+	c.expect(http.MethodGet, track+"/download", "", http.StatusOK, "second")
+	accounts.denied[1] = true
+	c.expect(http.MethodGet, track+"/download", "", http.StatusForbidden, "Forbidden")
+	public := "/public/session/" + play.ID + "/track/"
+	c.expect(http.MethodGet, public+"1", "", http.StatusOK, "second")
+	c.expect(http.MethodGet, public+"2", "", http.StatusNotFound, "Not Found")
+
+	session := "/api/session/" + play.ID
+	c.expect(http.MethodPost, session+"/sync", `{"currentTime":90,"timeListened":7}`, http.StatusOK, "OK")
+	// Losing the episode must not turn its session into a capability for the first one.
+	store.files = files[:1]
+	c.expect(http.MethodGet, public+"1", "", http.StatusNotFound, "Not Found")
+	c.expect(http.MethodPost, "/api/items/show/play/second", `{}`, http.StatusNotFound, "Not Found")
+	store.files = files
+	c.expect(http.MethodPost, session+"/close", `{"currentTime":98,"timeListened":8}`, http.StatusOK, "OK")
+	history := c.progressOf("/api/me/listening-sessions/" + play.ID)
+	if history["displayTitle"] != "second" || history["episodeId"] != "second" || history["bookId"] != nil || history["coverPath"] != nil {
+		t.Fatalf("episode history: %v", history)
+	}
+	for id, want := range map[string]float64{"first": 37, "second": 98} {
+		p := c.progressOf("/api/me/progress/show/" + id)
+		if p["mediaItemType"] != "podcastEpisode" || p["episodeId"] != id || p["mediaItemId"] != id ||
+			p["libraryItemId"] != "show" || p["currentTime"] != want || p["duration"] != 300.0 {
+			t.Fatalf("progress for %s: %v", id, p)
+		}
+	}
 }
 
 // The listening reads have Audiobookshelf's shapes: stats keyed by date,

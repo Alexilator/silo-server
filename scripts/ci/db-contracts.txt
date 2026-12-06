@@ -64,6 +64,12 @@
 ./internal/audiobooks TestABSAuthorsLeaveOutABookJustAddedToADisabledLibraryDB
 ./internal/audiobooks TestABSSeriesListDB
 ./internal/audiobooks TestABSLibrarySearchDB
+./internal/audiobooks TestABSEbookFilesDB
+./internal/audiobooks TestABSEbookReaderRoutesDB
+./internal/audiobooks TestABSPodcastLibraryStatsDB
+./internal/audiobooks TestABSPodcastSearchDB
+./internal/audiobooks TestABSPodcastOfflineResumeDB
+./internal/audiobooks TestABSReaderScanEventsDB
 ./internal/audiobooks TestABSCollectionStoreDB
 ./internal/audiobooks TestABSPlaylistStoreDB
 ./internal/audiobooks TestABSAdminStoreDB

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // handleItemDownload — GET /api/items/{id}/download
@@ -37,7 +38,7 @@ func (h *Handler) handleItemDownload(w http.ResponseWriter, r *http.Request) {
 		writeABSStatus(w, http.StatusForbidden)
 		return
 	}
-	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), contentID, access)
+	item, err := h.libraryItemByID(r.Context(), contentID, access)
 	if err != nil || item == nil {
 		writeABSStatus(w, http.StatusNotFound)
 		return
@@ -55,8 +56,11 @@ func (h *Handler) handleItemDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root := itemRootPath(files)
+	if item.Type == models.MediaTypeEbook && files[0].FilePath == root {
+		root = ebookItemPath(h.libraryForFiles(r.Context(), access, files), root)
+	}
 	if len(files) == 1 && files[0].FilePath == root {
-		h.serveFileDownload(w, r, a, files[0].ID, access)
+		h.serveFileDownload(w, r, a, files[0], access)
 		return
 	}
 	listing, err := listBookFolder(root, files)
@@ -162,7 +166,7 @@ func (h *Handler) handleBatchGet(w http.ResponseWriter, r *http.Request) {
 		writeABSStatus(w, http.StatusForbidden)
 		return
 	}
-	byID, err := h.deps.MediaStore.GetAudiobooksByIDs(r.Context(), body.LibraryItemIDs, access)
+	byID, err := h.libraryItemsByIDs(r.Context(), body.LibraryItemIDs, access)
 	if err != nil {
 		writeABSStatus(w, http.StatusInternalServerError)
 		return
@@ -173,24 +177,24 @@ func (h *Handler) handleBatchGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	baseURL := h.absBaseURL(r)
-	orderedIDs := make([]string, 0, len(byID))
+	ordered := make([]*models.MediaItem, 0, len(byID))
 	seen := make(map[string]bool, len(byID))
 	for _, id := range body.LibraryItemIDs {
 		if byID[id] == nil || seen[id] {
 			continue
 		}
 		seen[id] = true
-		orderedIDs = append(orderedIDs, id)
+		ordered = append(ordered, byID[id])
 	}
-	filesByID, err := h.deps.MediaStore.GetMediaFilesForAudiobooks(r.Context(), orderedIDs, access)
+	filesByID, err := h.libraryItemFiles(r.Context(), ordered, access)
 	if err != nil {
 		writeABSStatus(w, http.StatusInternalServerError)
 		return
 	}
-	items := make([]LibraryItem, 0, len(orderedIDs))
-	for _, id := range orderedIDs {
-		files := filesByID[id]
-		items = append(items, siloItemToLibraryItemDetail(byID[id], files, pickLibrary(libs, files), baseURL))
+	items := make([]LibraryItem, 0, len(ordered))
+	for _, it := range ordered {
+		files := filesByID[it.ContentID]
+		items = append(items, siloItemToLibraryItemDetail(it, files, pickLibrary(libs, files), baseURL))
 	}
 	writeJSON(w, http.StatusOK, struct {
 		LibraryItems []LibraryItem `json:"libraryItems"`

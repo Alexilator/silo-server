@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -791,23 +792,30 @@ func (h *Handler) handleLibraryDownload(w http.ResponseWriter, r *http.Request) 
 		writeABSText(w, http.StatusBadRequest, "Too many items requested")
 		return
 	}
-	inLib, err := h.deps.MediaStore.AudiobooksInLibrary(r.Context(), lib.ID, ids, access)
-	if err != nil {
-		writeAdminError(w, r, "library download", err)
-		return
-	}
-	matchedIDs := make([]string, 0, len(inLib))
-	for _, id := range ids {
-		if inLib[id] {
-			matchedIDs = append(matchedIDs, id)
+	var filesByID map[string][]*models.MediaFile
+	var err error
+	if lib.MediaType() == models.MediaTypePodcast || lib.isEbook() {
+		access = accessInLibrary(access, lib.ID)
+		items, lookupErr := h.libraryItemsByIDs(r.Context(), ids, access)
+		if lookupErr != nil {
+			writeAdminError(w, r, "library download", lookupErr)
+			return
 		}
+		filesByID, err = h.libraryItemFiles(r.Context(), slices.Collect(maps.Values(items)), access)
+	} else {
+		inLib, lookupErr := h.deps.MediaStore.AudiobooksInLibrary(r.Context(), lib.ID, ids, access)
+		if lookupErr != nil {
+			writeAdminError(w, r, "library download", lookupErr)
+			return
+		}
+		ids = slices.DeleteFunc(ids, func(id string) bool { return !inLib[id] })
+		filesByID, err = h.deps.MediaStore.GetMediaFilesForAudiobooks(r.Context(), ids, access)
 	}
-	filesByID, err := h.deps.MediaStore.GetMediaFilesForAudiobooks(r.Context(), matchedIDs, access)
 	if err != nil {
 		writeAdminError(w, r, "library download", err)
 		return
 	}
-	entries, tooLarge := collectLibraryDownloadEntries(matchedIDs, filesByID)
+	entries, tooLarge := collectLibraryDownloadEntries(ids, filesByID)
 	if tooLarge {
 		writeABSStatus(w, http.StatusRequestEntityTooLarge)
 		return

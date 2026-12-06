@@ -250,6 +250,7 @@ func (h *Handler) trackReportedPlay(r *http.Request, a ctxAuth, access catalog.A
 		ProfileID:        a.ProfileID,
 		ClientSessionID:  sess.ID,
 		ContentID:        sess.LibraryItemID,
+		EpisodeID:        sess.EpisodeID,
 		PositionSeconds:  max(sess.CurrentTime, 0),
 		ListeningSeconds: sess.TimeListening,
 	}
@@ -267,6 +268,7 @@ func (h *Handler) trackReportedPlay(r *http.Request, a ctxAuth, access catalog.A
 		return false
 	}
 	files, err := h.deps.MediaStore.GetMediaFiles(ctx, sess.LibraryItemID, access)
+	files = episodeFiles(files, sess.EpisodeID)
 	if err != nil || len(files) == 0 {
 		if err != nil {
 			slog.WarnContext(ctx, "abs local session sync: load files for reported play failed", "component", "audiobooks",

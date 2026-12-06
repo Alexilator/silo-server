@@ -31,3 +31,9 @@ func (h *EbookReaderHandler) ServeReaderFile(w http.ResponseWriter, r *http.Requ
 	attachTransfer(r.Context(), apimw.GetUserID(r.Context()), apimw.GetProfileID(r.Context()), file.ID)
 	return h.serveEbook(w, r, file)
 }
+
+// ServeOriginalReaderFile serves the advertised file after the compatibility
+// listener has authorized it and attached its own transfer identity.
+func (h *EbookReaderHandler) ServeOriginalReaderFile(w http.ResponseWriter, r *http.Request, file *models.MediaFile) error {
+	return serveEbookInline(w, r, file)
+}

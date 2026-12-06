@@ -1,6 +1,7 @@
 package abs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -96,10 +97,11 @@ func listeningStatsFromSummary(summary ListeningStatsSummary, items map[string]*
 		out.DayOfWeek = map[string]float64{}
 	}
 	for id, listened := range summary.Items {
+		metadata, _ := sessionMediaMetadata(sessionItem(ABSPlaybackSession{ContentID: id}, items))
 		out.Items[id] = &itemListening{
 			ID:            id,
 			TimeListening: listened,
-			MediaMetadata: sessionMediaMetadata(sessionItem(ABSPlaybackSession{ContentID: id}, items)),
+			MediaMetadata: metadata,
 		}
 	}
 	for _, s := range summary.RecentSessions {
@@ -110,9 +112,9 @@ func listeningStatsFromSummary(summary ListeningStatsSummary, items map[string]*
 
 // itemListening is one book's entry in /me/listening-stats items.
 type itemListening struct {
-	ID            string          `json:"id"`
-	TimeListening float64         `json:"timeListening"`
-	MediaMetadata sessionMetadata `json:"mediaMetadata"`
+	ID            string  `json:"id"`
+	TimeListening float64 `json:"timeListening"`
+	MediaMetadata any     `json:"mediaMetadata"`
 }
 
 // listeningStatsBody is the /me/listening-stats body.
@@ -149,10 +151,11 @@ func listeningStats(sessions []ABSPlaybackSession, items map[string]*models.Medi
 		if stat, ok := out.Items[s.ContentID]; ok {
 			stat.TimeListening += listened
 		} else {
+			metadata, _ := sessionMediaMetadata(sessionItem(s, items))
 			out.Items[s.ContentID] = &itemListening{
 				ID:            s.ContentID,
 				TimeListening: listened,
-				MediaMetadata: sessionMediaMetadata(sessionItem(s, items)),
+				MediaMetadata: metadata,
 			}
 		}
 		out.TotalTime += listened
@@ -173,7 +176,7 @@ func (h *Handler) handleListeningSessions(w http.ResponseWriter, r *http.Request
 		writeABSStatus(w, http.StatusUnauthorized)
 		return
 	}
-	h.writeListeningSessions(w, r, a, "")
+	h.writeListeningSessions(w, r, a, "", "")
 }
 
 // handleItemListeningSessions — GET /api/me/item/listening-sessions/{libraryItemId}[/{episodeId}]
@@ -188,7 +191,11 @@ func (h *Handler) handleItemListeningSessions(w http.ResponseWriter, r *http.Req
 		return
 	}
 	contentID := chi.URLParam(r, "libraryItemId")
-	item, err := h.visibleAudiobook(r.Context(), a, contentID)
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
+		return
+	}
+	item, err := h.libraryItemByID(r.Context(), contentID, access)
 	if err != nil {
 		absError(w, r, http.StatusInternalServerError, "lookup item", err)
 		return
@@ -197,10 +204,23 @@ func (h *Handler) handleItemListeningSessions(w http.ResponseWriter, r *http.Req
 		writeABSStatus(w, http.StatusNotFound)
 		return
 	}
-	h.writeListeningSessions(w, r, a, contentID)
+	episodeID := ""
+	if item.Type == models.MediaTypePodcast {
+		episodeID = chi.URLParam(r, "episodeId")
+		files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), contentID, access)
+		if err != nil {
+			absError(w, r, http.StatusInternalServerError, "load episodes", err)
+			return
+		}
+		if episodeID == "" || len(episodeFiles(files, episodeID)) == 0 {
+			writeABSStatus(w, http.StatusNotFound)
+			return
+		}
+	}
+	h.writeListeningSessions(w, r, a, contentID, episodeID)
 }
 
-func (h *Handler) writeListeningSessions(w http.ResponseWriter, r *http.Request, a ctxAuth, contentID string) {
+func (h *Handler) writeListeningSessions(w http.ResponseWriter, r *http.Request, a ctxAuth, contentID, episodeID string) {
 	itemsPerPage, page := readListeningPage(r)
 	var sessions []ABSPlaybackSession
 	total := 0
@@ -212,7 +232,7 @@ func (h *Handler) writeListeningSessions(w http.ResponseWriter, r *http.Request,
 		}
 		var err error
 		sessions, total, err = h.deps.PlaybackSessionStore.ListListeningSessions(r.Context(), ListeningSessionQuery{
-			UserID: a.UserID, ProfileID: a.ProfileID, ContentID: contentID,
+			UserID: a.UserID, ProfileID: a.ProfileID, ContentID: contentID, EpisodeID: episodeID,
 			Limit: limit, Offset: offset,
 		})
 		if err != nil {
@@ -304,7 +324,7 @@ func (h *Handler) sessionItems(ctx context.Context, a ctxAuth, sessions []ABSPla
 			ids = append(ids, s.ContentID)
 		}
 	}
-	items, err := h.deps.MediaStore.GetAudiobooksByIDs(ctx, ids, access)
+	items, err := h.libraryItemsByIDs(ctx, ids, access)
 	if err != nil || items == nil {
 		if err != nil {
 			slog.DebugContext(ctx, "abs listening sessions: hydrate media items failed", "component", "audiobooks", "user", a.UserID, "err", err)
@@ -344,15 +364,20 @@ type sessionMetadata struct {
 	Abridged      any `json:"abridged"`
 }
 
-// sessionMediaMetadata is a session's mediaMetadata for a book: the
-// metadata a library item carries, narrowed to the session's keys.
-func sessionMediaMetadata(item *models.MediaItem) sessionMetadata {
+// A session's unexpanded media metadata and display author belong to the book or show.
+func sessionMediaMetadata(item *models.MediaItem) (any, string) {
+	if item.Type == models.MediaTypePodcast {
+		podcast := siloItemToLibraryItem(item, AudiobookLibrary{}, "").Media.podcast
+		return podcast.mediaMetadata(false), podcast.author()
+	}
 	var out sessionMetadata
-	raw, err := json.Marshal(buildSiloPlayMediaMetadata(item))
+	metadata := buildSiloPlayMediaMetadata(item)
+	author, _ := metadata["authorName"].(string)
+	raw, err := json.Marshal(metadata)
 	if err == nil {
 		_ = json.Unmarshal(raw, &out)
 	}
-	return out
+	return out, author
 }
 
 // playbackSessionJSON is Audiobookshelf's PlaybackSession.toJSON.
@@ -361,10 +386,10 @@ type playbackSessionJSON struct {
 	UserID        string          `json:"userId"`
 	LibraryID     *string         `json:"libraryId"`
 	LibraryItemID string          `json:"libraryItemId"`
-	BookID        string          `json:"bookId"`
+	BookID        *string         `json:"bookId"`
 	EpisodeID     *string         `json:"episodeId"`
 	MediaType     string          `json:"mediaType"`
-	MediaMetadata sessionMetadata `json:"mediaMetadata"`
+	MediaMetadata any             `json:"mediaMetadata"`
 	Chapters      []ChapterABS    `json:"chapters"`
 	DisplayTitle  string          `json:"displayTitle"`
 	DisplayAuthor string          `json:"displayAuthor"`
@@ -403,7 +428,7 @@ func sessionJSON(s ABSPlaybackSession, item *models.MediaItem, baseURL string) p
 	if item == nil {
 		item = &models.MediaItem{ContentID: s.ContentID}
 	}
-	displayAuthor, _ := buildSiloPlayMediaMetadata(item)["authorName"].(string)
+	metadata, displayAuthor := sessionMediaMetadata(item)
 	day := sessionDay(s)
 	updatedAt := s.LastSyncAt
 	if updatedAt.IsZero() {
@@ -413,9 +438,9 @@ func sessionJSON(s ABSPlaybackSession, item *models.MediaItem, baseURL string) p
 		ID:            s.ID,
 		UserID:        s.UserID,
 		LibraryItemID: s.ContentID,
-		BookID:        s.ContentID,
+		BookID:        &s.ContentID,
 		MediaType:     LibraryMediaType,
-		MediaMetadata: sessionMediaMetadata(item),
+		MediaMetadata: metadata,
 		Chapters:      []ChapterABS{},
 		DisplayTitle:  item.Title,
 		DisplayAuthor: displayAuthor,
@@ -434,6 +459,13 @@ func sessionJSON(s ABSPlaybackSession, item *models.MediaItem, baseURL string) p
 	}
 	if s.LibraryID != "" {
 		out.LibraryID = &s.LibraryID
+	}
+	if s.EpisodeID != "" {
+		out.BookID, out.EpisodeID, out.MediaType = nil, &s.EpisodeID, models.MediaTypePodcast
+		out.CoverPath = itemCoverPath(item, "")
+		if item.Type == models.MediaTypePodcast {
+			out.DisplayTitle = cmp.Or(s.EpisodeTitle, item.Title)
+		}
 	}
 	if s.MediaPlayer != "" {
 		out.MediaPlayer = &s.MediaPlayer

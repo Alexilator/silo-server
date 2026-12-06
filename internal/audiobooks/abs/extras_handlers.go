@@ -293,7 +293,18 @@ func (h *Handler) handleDeleteItemProgress(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	contentID := row.ContentID
-	if err := h.deps.ProgressStore.DeleteProgress(r.Context(), a.UserID, a.ProfileID, contentID); err != nil {
+	var err error
+	if row.EbookFileID != 0 {
+		access, ok := h.requireAccess(w, r, a)
+		if !ok {
+			return
+		}
+		uid, _ := strconv.Atoi(a.UserID)
+		err = h.deps.EbookReader.DeleteReaderProgress(r.Context(), uid, a.ProfileID, contentID, row.EbookFileID, access)
+	} else {
+		err = h.deps.ProgressStore.DeleteProgress(r.Context(), a.UserID, a.ProfileID, contentID)
+	}
+	if err != nil {
 		slog.WarnContext(r.Context(), "abs delete progress failed", "component", "audiobooks", "err", err, "content", contentID)
 		writeABSStatus(w, http.StatusInternalServerError)
 		return
@@ -308,34 +319,9 @@ func (h *Handler) handleDeleteItemProgress(w http.ResponseWriter, r *http.Reques
 	writeABSStatus(w, http.StatusOK)
 }
 
-// handleSetEpisodeProgress — PATCH /api/me/progress/{libraryItemId}/{episodeId}
-// Podcast episode progress. Silo's Audiobookshelf libraries hold books, so
-// the episode is not found, as Audiobookshelf answers for a book.
-func (h *Handler) handleSetEpisodeProgress(w http.ResponseWriter, r *http.Request) {
-	if a, ok := absAuthFrom(r); !ok || a.UserID == "" {
-		writeABSStatus(w, http.StatusUnauthorized)
-		return
-	}
-	writeABSText(w, http.StatusNotFound, "Episode not found")
-}
-
 // ---------------------------------------------------------------------------
-// Ebooks — stub surface until ebook scanner lands
+// Ebook files
 // ---------------------------------------------------------------------------
-
-// handleEbookFile — GET /items/{id}/ebook/{fileid}
-// Streams an ebook file (epub / pdf / mobi / cbz). silo's audiobook
-// scanner does not yet enumerate ebook files; until it does this returns
-// 404. The shape was intentionally chosen over 501 because the ABS web
-// reader treats 404 as "no ebook available for this item" and degrades
-// cleanly; 501 surfaces an alarming error banner.
-// The route is enrolled in stream telemetry but attaches nothing: this handler
-// unconditionally 404s, and a rejected request creates no logical activity. When
-// it grows a real body, attach an abs transfer here — the wiring is already in
-// place, only the Attach call and the *http.Request parameter are missing.
-func (h *Handler) handleEbookFile(w http.ResponseWriter, _ *http.Request) {
-	writeABSStatus(w, http.StatusNotFound)
-}
 
 // handleEbookStatus — PATCH /items/{id}/ebook/{fileid}/status
 // Marks an ebook file as read/unread. silo has no ebook catalog yet;
@@ -347,17 +333,4 @@ func (h *Handler) handleEbookStatus(w http.ResponseWriter, r *http.Request) {
 		"fileId":          chi.URLParam(r, "fileid"),
 		"isSupplementary": false,
 	})
-}
-
-// ---------------------------------------------------------------------------
-// Podcast endpoints (the rest are in podcasts_handler.go)
-// ---------------------------------------------------------------------------
-
-// handleRecentEpisodes — GET /libraries/{libraryId}/recent-episodes
-// Real ABS answers 404 for a book library, which every Silo library is.
-func (h *Handler) handleRecentEpisodes(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.resolveLibrary(w, r); !ok {
-		return
-	}
-	writeLibraryText(w, http.StatusNotFound, "Not Found")
 }

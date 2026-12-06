@@ -44,8 +44,9 @@ func (s *ABSPlaybackSessionStore) InsertPlaybackSession(ctx context.Context, ses
 		  (id, user_id, profile_id, content_id, media_file_id,
 		   started_at, last_sync_at, time_listening_seconds, current_position_seconds,
 		   library_id, device_info, media_player, play_method, start_time_seconds, duration_seconds,
-		   sign_in_family_id, api_key_id)
-		VALUES ($1, $2, $3, $4, $5, now(), now(), 0, $6, NULLIF($7, ''), $8, NULLIF($9, ''), $10, $6, $11, NULLIF($12, ''), $13)
+		   sign_in_family_id, api_key_id, episode_id, episode_title)
+		VALUES ($1, $2, $3, $4, $5, now(), now(), 0, $6, NULLIF($7, ''), $8, NULLIF($9, ''), $10, $6, $11,
+		        NULLIF($12, ''), $13, NULLIF($14, ''), NULLIF($15, ''))
 		ON CONFLICT (id) DO NOTHING`,
 		sess.ID,
 		uid,
@@ -60,6 +61,8 @@ func (s *ABSPlaybackSessionStore) InsertPlaybackSession(ctx context.Context, ses
 		sess.DurationSeconds,
 		sess.SignInFamilyID,
 		apiKeyID,
+		sess.EpisodeID,
+		sess.EpisodeTitle,
 	)
 	if err != nil {
 		return fmt.Errorf("abs_playback_session_store: insert: %w", err)
@@ -75,7 +78,7 @@ const sessionColumns = `id, user_id, profile_id, content_id,
 	       COALESCE(library_id, ''), device_info, COALESCE(media_player, ''), play_method,
 	       start_time_seconds, duration_seconds,
 	       COALESCE(sign_in_family_id, ''), COALESCE(api_key_id, 0),
-	       COALESCE(transcode_node_id, 0), COALESCE(transcode_node_url, '')`
+	       COALESCE(transcode_node_id, 0), COALESCE(transcode_node_url, ''), COALESCE(episode_id, ''), COALESCE(episode_title, '')`
 
 func scanSession(row pgx.Row) (abs.ABSPlaybackSession, error) {
 	var sess abs.ABSPlaybackSession
@@ -90,6 +93,7 @@ func scanSession(row pgx.Row) (abs.ABSPlaybackSession, error) {
 		&sess.StartTimeSeconds, &sess.DurationSeconds,
 		&sess.SignInFamilyID, &sess.APIKeyID,
 		&sess.TranscodeNodeID, &sess.TranscodeNodeURL,
+		&sess.EpisodeID, &sess.EpisodeTitle,
 	)
 	if err != nil {
 		return abs.ABSPlaybackSession{}, err
@@ -141,6 +145,7 @@ const updateReportedPlaySQL = `
 	                       EXTRACT(EPOCH FROM now() - s.started_at) + $6), 0)::integer),
 	    last_sync_at             = now()
 	WHERE s.user_id = $1 AND s.profile_id = $2 AND s.client_session_id = $3 AND s.closed_at IS NULL
+	  AND s.content_id = $7 AND s.episode_id IS NOT DISTINCT FROM NULLIF($8, '')
 	RETURNING s.id, s.started_at, EXISTS (SELECT 1 FROM playback_session_lifecycle lc WHERE lc.session_id = s.id::uuid)`
 
 type queryRower interface {
@@ -150,7 +155,7 @@ type queryRower interface {
 func updateReportedPlay(ctx context.Context, q queryRower, uid int, p abs.ReportedPlay) (abs.ReportedPlayState, bool, error) {
 	var st abs.ReportedPlayState
 	err := q.QueryRow(ctx, updateReportedPlaySQL, uid, p.ProfileID, p.ClientSessionID,
-		p.PositionSeconds, p.ListeningSeconds, reportedListeningSlackSeconds).Scan(&st.ID, &st.StartedAt, &st.Announced)
+		p.PositionSeconds, p.ListeningSeconds, reportedListeningSlackSeconds, p.ContentID, p.EpisodeID).Scan(&st.ID, &st.StartedAt, &st.Announced)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return abs.ReportedPlayState{}, false, nil
 	}
@@ -229,12 +234,13 @@ func startReportedPlayTx(ctx context.Context, tx pgx.Tx, uid int, p abs.Reported
 		  (id, user_id, profile_id, content_id, media_file_id, started_at, last_sync_at,
 		   time_listening_seconds, current_position_seconds, client_session_id,
 		   reported_listening_base, reported_listening_total,
-		   library_id, device_info, media_player, play_method, start_time_seconds, duration_seconds)
+		   library_id, device_info, media_player, play_method, start_time_seconds, duration_seconds, episode_id, episode_title)
 		VALUES ($1, $2, $3, $4, $5, now(), now(), 0, $6, $7, GREATEST($8::double precision, 0), $8,
-		        NULLIF($9, ''), $10, NULLIF($11, ''), $12, $13, $14)
+		        NULLIF($9, ''), $10, NULLIF($11, ''), $12, $13, $14, NULLIF($15, ''), NULLIF($16, ''))
 		RETURNING started_at`,
 		newID, uid, p.ProfileID, p.ContentID, p.MediaFileID, p.PositionSeconds, p.ClientSessionID, p.ListeningSeconds,
-		d.LibraryID, nullableJSON(d.DeviceInfo), d.MediaPlayer, d.PlayMethod, d.StartTimeSeconds, d.DurationSeconds).Scan(&st.StartedAt)
+		d.LibraryID, nullableJSON(d.DeviceInfo), d.MediaPlayer, d.PlayMethod, d.StartTimeSeconds, d.DurationSeconds,
+		p.EpisodeID, d.EpisodeTitle).Scan(&st.StartedAt)
 	return st, err
 }
 
@@ -300,11 +306,12 @@ func recordLocalSessionTx(ctx context.Context, tx pgx.Tx, uid int, ls abs.LocalS
 	var target string
 	var owned bool
 	err := tx.QueryRow(ctx, `
-		SELECT id, user_id = $1 AND profile_id = $2 FROM abs_playback_sessions
+		SELECT id, user_id = $1 AND profile_id = $2 AND content_id = $4
+		       AND episode_id IS NOT DISTINCT FROM NULLIF($5, '') FROM abs_playback_sessions
 		WHERE id = $3 OR (user_id = $1 AND profile_id = $2 AND client_session_id = $3)
 		ORDER BY user_id = $1 AND profile_id = $2, started_at DESC, id
 		LIMIT 1
-		FOR UPDATE`, uid, ls.ProfileID, ls.ID).Scan(&target, &owned)
+		FOR UPDATE`, uid, ls.ProfileID, ls.ID, ls.ContentID, ls.EpisodeID).Scan(&target, &owned)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		// A row of the session's own, under the client's id. Its times are
@@ -315,14 +322,14 @@ func recordLocalSessionTx(ctx context.Context, tx pgx.Tx, uid int, ls abs.LocalS
 			  (id, user_id, profile_id, content_id, started_at, last_sync_at, closed_at,
 			   time_listening_seconds, current_position_seconds, client_session_id,
 			   reported_listening_base, reported_listening_total,
-			   library_id, device_info, media_player, play_method, start_time_seconds, duration_seconds)
+			   library_id, device_info, media_player, play_method, start_time_seconds, duration_seconds, episode_id, episode_title)
 			VALUES ($1, $2, $3, $4, LEAST($7::timestamptz, now()),
 			        LEAST(GREATEST($8::timestamptz, $7::timestamptz), now()), now(),
 			        FLOOR($5::double precision)::integer, $6, $1, 0, $5,
-			        NULLIF($9, ''), $10, NULLIF($11, ''), $12, $13, $14)
+			        NULLIF($9, ''), $10, NULLIF($11, ''), $12, $13, $14, NULLIF($15, ''), NULLIF($16, ''))
 			ON CONFLICT (id) DO NOTHING`,
 			ls.ID, uid, ls.ProfileID, ls.ContentID, listening, position, ls.StartedAt, ls.UpdatedAt,
-			d.LibraryID, nullableJSON(d.DeviceInfo), d.MediaPlayer, d.PlayMethod, d.StartTimeSeconds, d.DurationSeconds)
+			d.LibraryID, nullableJSON(d.DeviceInfo), d.MediaPlayer, d.PlayMethod, d.StartTimeSeconds, d.DurationSeconds, ls.EpisodeID, d.EpisodeTitle)
 		// No row means another account took the id meanwhile.
 		return err == nil && tag.RowsAffected() == 1, err
 	case err != nil:
@@ -485,15 +492,16 @@ func (s *ABSPlaybackSessionStore) ListListeningSessions(ctx context.Context, q a
 		WHERE user_id = $1 AND profile_id = $2 AND time_listening_seconds > 0
 		  AND ($3 = '' OR content_id = $3)
 		  AND ($4::timestamptz IS NULL OR started_at >= $4)
-		  AND ($5::timestamptz IS NULL OR started_at < $5)`
-	args := []any{uid, q.ProfileID, q.ContentID, from, before}
+		  AND ($5::timestamptz IS NULL OR started_at < $5)
+		  AND ($6 = '' OR episode_id = $6)`
+	args := []any{uid, q.ProfileID, q.ContentID, from, before, q.EpisodeID}
 	var total int
 	if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*)`+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("abs_playback_session_store: count listening sessions: %w", err)
 	}
 	page := ` ORDER BY last_sync_at DESC, id`
 	if q.Limit > 0 {
-		page += ` LIMIT $6 OFFSET $7`
+		page += ` LIMIT $7 OFFSET $8`
 		args = append(args, q.Limit, max(q.Offset, 0))
 	}
 	rows, err := s.Pool.Query(ctx, `SELECT `+sessionColumns+where+page, args...)

@@ -47,8 +47,7 @@ func absError(w http.ResponseWriter, r *http.Request, status int, what string, e
 // writeABSOK answers 200 with "OK", Audiobookshelf's res.sendStatus(200).
 func writeABSOK(w http.ResponseWriter) { writeABSStatus(w, http.StatusOK) }
 
-// keyPodcasts is the podcasts member of Audiobookshelf's per-media-type
-// responses; Silo's are always empty.
+// keyPodcasts is the podcasts member of Audiobookshelf's per-media-type responses.
 const keyPodcasts = "podcasts"
 
 // Query parameters the library list routes read.
@@ -282,13 +281,10 @@ func (h *Handler) expandedItems(ctx context.Context, items []*models.MediaItem, 
 	if len(items) == 0 {
 		return out
 	}
-	ids := make([]string, 0, len(items))
-	for _, it := range items {
-		if it != nil {
-			ids = append(ids, it.ContentID)
-		}
+	if lib.ID != 0 && (lib.MediaType() == models.MediaTypePodcast || lib.isEbook()) {
+		access = accessInLibrary(access, lib.ID)
 	}
-	files, err := h.deps.MediaStore.GetMediaFilesForAudiobooks(ctx, ids, access)
+	files, err := h.libraryItemFiles(ctx, items, access)
 	if err != nil {
 		slog.WarnContext(ctx, "abs expanded items: files unavailable", "component", "audiobooks", "err", err)
 		files = nil
@@ -307,6 +303,7 @@ func (h *Handler) expandedItems(ctx context.Context, items []*models.MediaItem, 
 const (
 	wireKeyMedia    = "media"
 	wireKeyMetadata = "metadata"
+	wireKeyTags     = "tags"
 )
 
 // Keys LibraryItem.toOldJSONExpanded adds to toOldJSON, per level.

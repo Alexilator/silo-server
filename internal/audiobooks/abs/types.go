@@ -1,5 +1,7 @@
 package abs
 
+import "encoding/json"
+
 // ABS wire-format constants. ServerVersion must be ≥ 2.26.0 for the official
 // ABS mobile app to take its JWT path; below that it falls into "old token"
 // mode and rejects modern refresh-token semantics.
@@ -134,6 +136,7 @@ type Metadata struct {
 // followed by the full file lists. Tags is never null: the ABS Android
 // client's Kotlin Book.tags is a non-nullable list.
 type LibraryItemMedia struct {
+	podcast       *podcastMedia
 	ID            string   `json:"id"`
 	Metadata      Metadata `json:"metadata"`
 	CoverPath     *string  `json:"coverPath"`
@@ -153,15 +156,20 @@ type LibraryItemMedia struct {
 	Tracks        []AudioTrack `json:"tracks"`
 }
 
-// EbookFile is the ABS-shape ebook reference (Book.ebookFile). Silo's
-// audiobooks carry none yet, so it is always null on the wire.
+func (m LibraryItemMedia) MarshalJSON() ([]byte, error) {
+	if m.podcast != nil {
+		return json.Marshal(m.podcast.expanded(m.LibraryItemID))
+	}
+	type book LibraryItemMedia
+	return json.Marshal(book(m))
+}
+
+// EbookFile is Book.ebookFile. Audiobookshelf leaves isSupplementary null
+// here and sets it on the corresponding entry in libraryFiles.
 type EbookFile struct {
-	Ino          string       `json:"ino"`
-	Metadata     FileMetadata `json:"metadata"`
-	EbookFormat  string       `json:"ebookFormat"`
-	AddedAt      int64        `json:"addedAt"`
-	UpdatedAt    int64        `json:"updatedAt"`
-	MetadataPath string       `json:"metadataPath,omitempty"`
+	LibraryFile
+	EbookFormat  string `json:"ebookFormat"`
+	MetadataPath string `json:"metadataPath,omitempty"`
 }
 
 // CollapsedSeriesV1 is the per-item annotation real ABS attaches when
@@ -229,7 +237,7 @@ type oldLibraryItem struct {
 	IsMissing        bool          `json:"isMissing"`
 	IsInvalid        bool          `json:"isInvalid"`
 	MediaType        string        `json:"mediaType"`
-	Media            oldBook       `json:"media"`
+	Media            any           `json:"media"`
 	LibraryFiles     []LibraryFile `json:"libraryFiles"`
 }
 
@@ -266,7 +274,7 @@ type oldMetadata struct {
 
 func oldLibraryItemJSON(li LibraryItem) oldLibraryItem {
 	m := li.Media.Metadata
-	return oldLibraryItem{
+	item := oldLibraryItem{
 		ID: li.ID, Ino: li.Ino, OldLibraryItemID: li.OldLibraryItemID, LibraryID: li.LibraryID,
 		FolderID: li.FolderID, Path: li.Path, RelPath: li.RelPath, IsFile: li.IsFile,
 		MtimeMs: li.MtimeMs, CtimeMs: li.CtimeMs, BirthtimeMs: li.BirthtimeMs,
@@ -285,4 +293,8 @@ func oldLibraryItemJSON(li LibraryItem) oldLibraryItem {
 		},
 		LibraryFiles: li.LibraryFiles,
 	}
+	if p := li.Media.podcast; p != nil {
+		item.Media = p.old(li.ID)
+	}
+	return item
 }

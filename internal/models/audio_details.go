@@ -97,6 +97,10 @@ type AudiobookFileStats struct {
 	RootIsFile bool
 	// MediaFolderID is the library the summarized files belong to.
 	MediaFolderID int
+	// EbookFormat is the primary reader file's format on an ebook-only item.
+	EbookFormat string
+	// PodcastFileDetails holds the first accessible episode's show-level tags.
+	PodcastFileDetails *AudioFileDetails
 	// NumFiles counts the book's audio files and Size sums their bytes.
 	NumFiles int
 	Size     int64

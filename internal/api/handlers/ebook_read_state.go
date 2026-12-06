@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -34,6 +34,18 @@ type EbookReadStateStore interface {
 type EbookReaderProgressReadWriter interface {
 	EbookReaderProgressLister
 	EbookReadStateStore
+}
+
+// DeleteReaderProgress resets the accessible ebook's native reading position.
+func (h *EbookReaderHandler) DeleteReaderProgress(ctx context.Context, userID int, profileID, contentID string, fileID int, filter catalog.AccessFilter) error {
+	if _, err := h.ResolveReaderFile(ctx, contentID, fileID, filter); err != nil {
+		return err
+	}
+	store, ok := h.ProgressStore.(EbookReadStateStore)
+	if !ok {
+		return errors.New("ebook reader progress store is not configured")
+	}
+	return store.Delete(ctx, userID, profileID, contentID)
 }
 
 // markEbookRead marks an ebook as finished by upserting its reader-progress
@@ -89,7 +101,7 @@ func (h *ItemsHandler) setEbookReadState(
 	filter catalog.AccessFilter,
 ) error {
 	if h.ebookReadStateStore == nil {
-		return fmt.Errorf("ebook reader progress store is not configured")
+		return errors.New("ebook reader progress store is not configured")
 	}
 	if !read {
 		return h.ebookReadStateStore.Delete(ctx, userID, profileID, contentID)
@@ -121,17 +133,5 @@ func (h *ItemsHandler) defaultEbookFileID(ctx context.Context, contentID string,
 // EPUB version, otherwise the first reader-supported ebook file. Callers must
 // pass access-filtered files.
 func preferredEbookReadFile(files []*models.MediaFile) *models.MediaFile {
-	var first *models.MediaFile
-	for _, file := range files {
-		if !isEbookFile(file) {
-			continue
-		}
-		if ebookReaderFormat(file.FilePath, file.Container) == "epub" {
-			return file
-		}
-		if first == nil {
-			first = file
-		}
-	}
-	return first
+	return models.PreferredEbookFile(files)
 }

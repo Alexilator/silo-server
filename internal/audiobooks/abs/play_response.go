@@ -58,20 +58,30 @@ func (h *Handler) handlePlayStart(w http.ResponseWriter, r *http.Request) {
 		absError(w, r, http.StatusForbidden, "resolve access", err)
 		return
 	}
-	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), contentID, access)
+	item, err := h.libraryItemByID(r.Context(), contentID, access)
 	if err != nil || item == nil {
 		writeABSStatus(w, http.StatusNotFound)
 		return
 	}
 
-	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), contentID, access)
+	episodeID := chi.URLParam(r, "episodeId")
+	if item.Type == models.MediaTypeEbook || (item.Type == models.MediaTypePodcast) != (episodeID != "") {
+		writeABSStatus(w, http.StatusBadRequest)
+		return
+	}
+	itemFiles, err := h.deps.MediaStore.GetMediaFiles(r.Context(), contentID, access)
 	if err != nil {
 		writeABSStatus(w, http.StatusInternalServerError)
 		return
 	}
+	files := episodeFiles(itemFiles, episodeID)
+	if episodeID != "" && len(files) == 0 {
+		writeABSStatus(w, http.StatusNotFound)
+		return
+	}
 
 	// A lookup failure starts at 0, which is always correct for a first listen.
-	currentTime, err := resolveResumeTime(r.Context(), h.deps.ProgressStore, a.UserID, a.ProfileID, contentID)
+	currentTime, err := resolveResumeTime(r.Context(), h.deps.ProgressStore, a.UserID, a.ProfileID, cmp.Or(episodeID, contentID))
 	if err != nil {
 		slog.DebugContext(r.Context(), "play: progress lookup failed", "component", "audiobooks", "user", a.UserID, "item", contentID, "err", err)
 	}
@@ -98,6 +108,7 @@ func (h *Handler) handlePlayStart(w http.ResponseWriter, r *http.Request) {
 		UserID:                 a.UserID,
 		ProfileID:              a.ProfileID,
 		ContentID:              contentID,
+		EpisodeID:              episodeID,
 		CurrentPositionSeconds: currentTime,
 		StartedAt:              now,
 		LastSyncAt:             now,
@@ -113,6 +124,9 @@ func (h *Handler) handlePlayStart(w http.ResponseWriter, r *http.Request) {
 	if len(files) > 0 {
 		fid := files[0].ID
 		sess.MediaFileID = &fid
+		if ep := files[0].PodcastEpisode; ep != nil {
+			sess.EpisodeTitle = ep.Title
+		}
 	}
 	// Persist the session row so syncs, the close and the public track
 	// route can find it on any server.
@@ -135,7 +149,7 @@ func (h *Handler) handlePlayStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	session := h.playbackSessionForClient(r, access, sess, item, files)
+	session := h.playbackSessionForClient(r, access, sess, item, itemFiles)
 	h.emitStreamUpdate(r.Context(), a, session)
 	writeJSON(w, http.StatusOK, session)
 }
@@ -164,11 +178,22 @@ func (h *Handler) playbackSessionForClientWithBase(ctx context.Context, baseURL 
 		AudioTracks:         libraryItem.Media.Tracks,
 		LibraryItem:         libraryItem,
 	}
+	out.Chapters = libraryItem.Media.Chapters
+	title, duration := item.Title, libraryItem.Media.Duration
+	if p := libraryItem.Media.podcast; p != nil {
+		for _, ep := range p.episodes {
+			if ep.ID == sess.EpisodeID {
+				out.AudioTracks = []AudioTrack{ep.AudioTrack}
+				out.Chapters = ep.Chapters
+				title, duration = ep.Title, ep.Duration
+				break
+			}
+		}
+	}
 	if sess.PlayMethod == PlayMethodTranscode {
 		// A transcoded session streams one HLS track instead of the files.
-		out.AudioTracks = []hlsAudioTrack{hlsSessionTrack(sess.ID, item.Title, libraryItem.Media.Duration)}
+		out.AudioTracks = []hlsAudioTrack{hlsSessionTrack(sess.ID, title, duration)}
 	}
-	out.Chapters = libraryItem.Media.Chapters
 	out.CoverPath = libraryItem.Media.CoverPath
 	return out
 }
@@ -254,7 +279,7 @@ func buildSiloPlayMediaMetadata(item *models.MediaItem) map[string]any {
 		"series":            series,
 		"seriesName":        strings.Join(seriesNames, ", "),
 		"genres":            genres,
-		"tags":              []string{},
+		wireKeyTags:         []string{},
 		"publishedYear":     nilIfEmpty(publishedYear),
 		"publishedDate":     publishedDate,
 		"publisher":         publisher,

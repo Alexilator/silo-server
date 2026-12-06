@@ -58,12 +58,11 @@ import (
 // session is refused.
 
 // localPlaybackSession is the subset of the ABS PlaybackSession payload the
-// client POSTs for offline sync that silo acts on. EpisodeID is a pointer so a
-// present-but-null value (audiobook) is distinguishable from a podcast episode.
+// client POSTs for offline sync that silo acts on. A book sends a null or absent episodeId.
 type localPlaybackSession struct {
 	ID            string  `json:"id"`
 	LibraryItemID string  `json:"libraryItemId"`
-	EpisodeID     *string `json:"episodeId"`
+	EpisodeID     string  `json:"episodeId"`
 	CurrentTime   float64 `json:"currentTime"`
 	StartTime     float64 `json:"startTime"`
 	TimeListening float64 `json:"timeListening"`
@@ -208,15 +207,10 @@ func (h *Handler) handleSyncLocalSessions(w http.ResponseWriter, r *http.Request
 func (h *Handler) syncOneLocalSession(r *http.Request, a ctxAuth, access catalog.AccessFilter, sess localPlaybackSession, budget *reportBudget) (localSyncResult, []userStateChange) {
 	ctx := r.Context()
 
-	// A book has no episodes, so ABS finds no progress to update for an
-	// episode session; it still counts as synced.
-	if sess.EpisodeID != nil && *sess.EpisodeID != "" {
-		return localSyncDone(sess.ID, false), nil
-	}
 	if sess.LibraryItemID == "" || h.deps.MediaStore == nil {
 		return localSyncFailed(sess.ID, "Media item not found"), nil
 	}
-	item, err := h.deps.MediaStore.GetAudiobookByID(ctx, sess.LibraryItemID, access)
+	item, err := h.libraryItemByID(ctx, sess.LibraryItemID, access)
 	if err != nil || item == nil {
 		if err != nil {
 			slog.WarnContext(ctx, "abs local session sync: media lookup failed", "component", "audiobooks",
@@ -224,7 +218,22 @@ func (h *Handler) syncOneLocalSession(r *http.Request, a ctxAuth, access catalog
 		}
 		return localSyncFailed(sess.ID, "Media item not found"), nil
 	}
-	if h.sessionOfAnother(ctx, a, sess.ID) {
+	duration := audiobookDurationSeconds(item)
+	progressID := sess.LibraryItemID
+	if sess.EpisodeID != "" {
+		if item.Type != models.MediaTypePodcast {
+			return localSyncDone(sess.ID, false), nil
+		}
+		files, err := h.deps.MediaStore.GetMediaFiles(ctx, sess.LibraryItemID, access)
+		selected := episodeFiles(files, sess.EpisodeID)
+		if err != nil || len(selected) == 0 {
+			return localSyncFailed(sess.ID, "Episode not found"), nil
+		}
+		duration, progressID = bookDurationSeconds(selected), sess.EpisodeID
+	} else if item.Type == models.MediaTypePodcast || item.Type == models.MediaTypeEbook {
+		return localSyncFailed(sess.ID, "Media item not playable"), nil
+	}
+	if h.sessionOfAnother(ctx, a, sess) {
 		return localSyncFailed(sess.ID, invalidLocalSession), nil
 	}
 
@@ -245,11 +254,10 @@ func (h *Handler) syncOneLocalSession(r *http.Request, a ctxAuth, access catalog
 	now := time.Now()
 	lastUpdate := sess.lastUpdate()
 	position := sess.CurrentTime
-	duration := audiobookDurationSeconds(item)
 	patch := ProgressPatch{
 		UserID:            a.UserID,
 		ProfileID:         a.ProfileID,
-		ContentID:         sess.LibraryItemID,
+		ContentID:         progressID,
 		CurrentTime:       &position,
 		Duration:          &duration,
 		SkipIfStoredNewer: true,
@@ -263,6 +271,9 @@ func (h *Handler) syncOneLocalSession(r *http.Request, a ctxAuth, access catalog
 		slog.WarnContext(ctx, "abs local session sync: save progress failed", "component", "audiobooks",
 			"library_item_id", sess.LibraryItemID, "error", err)
 		return localSyncFailed(sess.ID, "Failed to save progress"), nil
+	}
+	if row != nil && sess.EpisodeID != "" {
+		row.LibraryItemID = sess.LibraryItemID
 	}
 	h.emitItemProgress(ctx, a, row, sess.ID, describeDevice(sess.DeviceInfo.Model, sess.DeviceInfo.SDKVersion, sess.DeviceInfo.ClientVersion))
 	var changed []userStateChange
@@ -286,18 +297,18 @@ func (s localPlaybackSession) lastUpdate() unixMillis {
 
 // sessionOfAnother reports whether id is another account's or profile's
 // session. A failed lookup reports false: RecordLocalSession checks again.
-func (h *Handler) sessionOfAnother(ctx context.Context, a ctxAuth, id string) bool {
-	if h.deps.PlaybackSessionStore == nil || id == "" {
+func (h *Handler) sessionOfAnother(ctx context.Context, a ctxAuth, sess localPlaybackSession) bool {
+	if h.deps.PlaybackSessionStore == nil || sess.ID == "" {
 		return false
 	}
-	stored, err := h.deps.PlaybackSessionStore.GetPlaybackSession(ctx, id)
+	stored, err := h.deps.PlaybackSessionStore.GetPlaybackSession(ctx, sess.ID)
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) {
 			slog.WarnContext(ctx, "abs local session sync: session lookup failed", "component", "audiobooks", "error", err)
 		}
 		return false
 	}
-	return !sameABSPrincipal(a, stored.UserID, stored.ProfileID)
+	return !sameABSPrincipal(a, stored.UserID, stored.ProfileID) || stored.ContentID != sess.LibraryItemID || stored.EpisodeID != sess.EpisodeID
 }
 
 // recordLocalSession records a session that is not a tracked live play (see
@@ -310,6 +321,7 @@ func (h *Handler) recordLocalSession(r *http.Request, a ctxAuth, access catalog.
 		return true, nil
 	}
 	files, err := h.deps.MediaStore.GetMediaFiles(ctx, sess.LibraryItemID, access)
+	files = episodeFiles(files, sess.EpisodeID)
 	if err != nil {
 		slog.WarnContext(ctx, "abs local session sync: load files for the session record failed", "component", "audiobooks",
 			"library_item_id", sess.LibraryItemID, "error", err)
@@ -327,6 +339,7 @@ func (h *Handler) recordLocalSession(r *http.Request, a ctxAuth, access catalog.
 		ProfileID:        a.ProfileID,
 		ID:               sess.ID,
 		ContentID:        sess.LibraryItemID,
+		EpisodeID:        sess.EpisodeID,
 		PositionSeconds:  sess.CurrentTime,
 		ListeningSeconds: sess.TimeListening,
 		StartedAt:        now,
@@ -361,7 +374,7 @@ func (h *Handler) localSessionDetails(r *http.Request, a ctxAuth, access catalog
 		playMethod = int(*m)
 	}
 	duration := bookDurationSeconds(files)
-	if duration <= 0 {
+	if duration <= 0 && sess.EpisodeID == "" {
 		duration = audiobookDurationSeconds(item)
 	}
 	out := LocalSessionDetails{
@@ -370,6 +383,9 @@ func (h *Handler) localSessionDetails(r *http.Request, a ctxAuth, access catalog
 		PlayMethod:       playMethod,
 		StartTimeSeconds: max(sess.StartTime, 0),
 		DurationSeconds:  duration,
+	}
+	if sess.EpisodeID != "" {
+		out.EpisodeTitle = sess.DisplayTitle
 	}
 	if sess.MediaPlayer != nil {
 		out.MediaPlayer = *sess.MediaPlayer

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,18 +20,11 @@ import (
 	"github.com/Silo-Server/silo-server/internal/fspath"
 	"github.com/Silo-Server/silo-server/internal/httpstream"
 	"github.com/Silo-Server/silo-server/internal/models"
+	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
 
 // EbookReaderProgress is the persisted reader position for one profile and ebook.
-type EbookReaderProgress struct {
-	UserID    int       `json:"-"`
-	ProfileID string    `json:"-"`
-	ContentID string    `json:"content_id"`
-	FileID    int       `json:"file_id"`
-	Location  string    `json:"location"`
-	Progress  float64   `json:"progress"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
+type EbookReaderProgress = models.EbookReaderProgress
 
 type EbookReaderProgressStore interface {
 	Get(ctx context.Context, userID int, profileID string, contentID string) (*EbookReaderProgress, error)
@@ -266,13 +260,7 @@ func inlineContentDisposition(name string) string {
 }
 
 func isEbookFile(file *models.MediaFile) bool {
-	if file == nil {
-		return false
-	}
-	if !strings.EqualFold(file.BaseType, "ebook") {
-		return false
-	}
-	return ebookReaderFormat(file.FilePath, file.Container) != ""
+	return file.EbookFormat() != ""
 }
 
 // ebookReaderFormat resolves the whitelisted reader format for a file from
@@ -282,50 +270,11 @@ func isEbookFile(file *models.MediaFile) bool {
 // resolution, so an admitted file always maps to a concrete ebook MIME type
 // and never falls through to application/octet-stream.
 func ebookReaderFormat(path, container string) string {
-	if strings.HasSuffix(strings.ToLower(path), ".fb2.zip") {
-		return "fbz"
-	}
-	if format := normalizeEbookReaderFormat(filepath.Ext(path)); format != "" {
-		return format
-	}
-	return normalizeEbookReaderFormat(container)
-}
-
-// normalizeEbookReaderFormat maps an extension or container value onto the
-// ebook reader format whitelist, returning "" for unknown values.
-func normalizeEbookReaderFormat(value string) string {
-	format := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(value)), ".")
-	switch format {
-	case "epub", "pdf", "mobi", "azw", "azw3", "cbz", "cbr", "fb2", "fbz":
-		return format
-	default:
-		return ""
-	}
+	return models.EbookReaderFormat(path, container)
 }
 
 func ebookMimeType(path, container string) string {
-	switch ebookReaderFormat(path, container) {
-	case "epub":
-		return "application/epub+zip"
-	case "pdf":
-		return "application/pdf"
-	case "mobi":
-		return "application/x-mobipocket-ebook"
-	case "azw":
-		return "application/vnd.amazon.ebook"
-	case "azw3":
-		return "application/vnd.amazon.mobi8-ebook"
-	case "cbz":
-		return "application/vnd.comicbook+zip"
-	case "cbr":
-		return "application/vnd.comicbook-rar"
-	case "fb2":
-		return "application/x-fictionbook+xml"
-	case "fbz":
-		return "application/x-zip-compressed-fb2"
-	default:
-		return "application/octet-stream"
-	}
+	return cmp.Or(models.EbookMIMEType(ebookReaderFormat(path, container)), "application/octet-stream")
 }
 
 type PGEbookReaderProgressStore struct {
@@ -581,7 +530,7 @@ func (s *PGEbookReaderProgressStore) Get(ctx context.Context, userID int, profil
 	}
 	var progress EbookReaderProgress
 	err := s.pool.QueryRow(ctx, `
-		SELECT user_id, profile_id, content_id, file_id, location, progress, updated_at
+		SELECT user_id, profile_id, content_id, file_id, location, progress, updated_at, abs_hide_from_continue
 		FROM ebook_reader_progress
 		WHERE user_id = $1 AND profile_id = $2 AND content_id = $3`,
 		userID, profileID, contentID,
@@ -593,6 +542,7 @@ func (s *PGEbookReaderProgressStore) Get(ctx context.Context, userID int, profil
 		&progress.Location,
 		&progress.Progress,
 		&progress.UpdatedAt,
+		&progress.HideFromContinue,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -660,14 +610,23 @@ func (s *PGEbookReaderProgressStore) Delete(ctx context.Context, userID int, pro
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("ebook reader progress store is not configured")
 	}
-	if _, err := s.pool.Exec(ctx, `
-		DELETE FROM ebook_reader_progress
-		WHERE user_id = $1 AND profile_id = $2 AND content_id = $3`,
-		userID, profileID, contentID,
-	); err != nil {
-		return fmt.Errorf("delete ebook reader progress: %w", err)
-	}
-	return nil
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := pgstore.LockHistoryCutoff(ctx, tx, userID, profileID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			WITH reset AS (
+				DELETE FROM ebook_reader_progress WHERE user_id = $1 AND profile_id = $2 AND content_id = $3
+				RETURNING user_id, profile_id, content_id
+			)
+			INSERT INTO user_history_hidden_items (user_id, profile_id, media_item_id, hidden_before, removed_before, updated_at)
+			SELECT user_id, profile_id, content_id, statement_timestamp(), '-infinity', statement_timestamp() FROM reset
+			ON CONFLICT (user_id, profile_id, media_item_id) DO UPDATE SET
+				hidden_before = GREATEST(user_history_hidden_items.hidden_before, EXCLUDED.hidden_before),
+				removed_before = COALESCE(user_history_hidden_items.removed_before, user_history_hidden_items.hidden_before),
+				updated_at = EXCLUDED.updated_at`, userID, profileID, contentID)
+		return err
+	})
 }
 
 func (s *PGEbookReaderProgressStore) Upsert(ctx context.Context, progress EbookReaderProgress) error {
@@ -680,6 +639,10 @@ func (s *PGEbookReaderProgressStore) UpsertNewer(ctx context.Context, progress E
 }
 
 func (s *PGEbookReaderProgressStore) upsertProgress(ctx context.Context, progress EbookReaderProgress, newerOnly bool) error {
+	return s.mergeProgress(ctx, progress, models.EbookProgressPatch{Location: &progress.Location, Fraction: &progress.Progress}, newerOnly)
+}
+
+func (s *PGEbookReaderProgressStore) mergeProgress(ctx context.Context, progress EbookReaderProgress, patch models.EbookProgressPatch, newerOnly bool) error {
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("ebook reader progress store is not configured")
 	}
@@ -690,30 +653,37 @@ func (s *PGEbookReaderProgressStore) upsertProgress(ctx context.Context, progres
 	// same row, so the guard protects them too.
 	query := fmt.Sprintf(`
 		INSERT INTO ebook_reader_progress
-			(user_id, profile_id, content_id, file_id, location, progress, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+			(user_id, profile_id, content_id, file_id, location, progress, updated_at, abs_hide_from_continue)
+		SELECT $1, $2, $3, $4, COALESCE($5::text, ''), CASE WHEN $8::boolean THEN 1 ELSE COALESCE($6::float8, 0) END,
+		       $7::timestamptz, COALESCE($9::boolean, false)
+		WHERE NOT $10::boolean OR NOT EXISTS (
+			SELECT 1 FROM user_history_hidden_items WHERE user_id = $1 AND profile_id = $2
+			AND media_item_id = $3 AND hidden_before >= $7)
 		ON CONFLICT (user_id, profile_id, content_id) DO UPDATE SET
-			file_id = EXCLUDED.file_id,
-			location = EXCLUDED.location,
+			file_id = CASE WHEN $5 IS NULL AND $6 IS NULL THEN ebook_reader_progress.file_id ELSE EXCLUDED.file_id END,
+			location = CASE WHEN $5 IS NULL AND ($6 IS NULL OR ebook_reader_progress.file_id = EXCLUDED.file_id)
+			                THEN ebook_reader_progress.location ELSE EXCLUDED.location END,
 			progress = CASE
+				WHEN $8 IS TRUE THEN 1
+				WHEN $8 IS FALSE AND ebook_reader_progress.progress >= %[1]v THEN 0
+				WHEN $6 IS NULL THEN ebook_reader_progress.progress
 				WHEN ebook_reader_progress.progress >= %[1]v AND EXCLUDED.progress < %[1]v
 				THEN ebook_reader_progress.progress
 				ELSE EXCLUDED.progress
 			END,
+			abs_hide_from_continue = COALESCE($9, ebook_reader_progress.abs_hide_from_continue
+			      AND ($5 IS NULL OR ebook_reader_progress.location = $5)
+			      AND ($6 IS NULL OR ebook_reader_progress.progress = $6)),
 			updated_at = EXCLUDED.updated_at`, models.EbookFinishedProgressThreshold)
 	if newerOnly {
 		query += " WHERE ebook_reader_progress.updated_at < EXCLUDED.updated_at"
 	}
-	if _, err := s.pool.Exec(ctx, query,
-		progress.UserID,
-		progress.ProfileID,
-		progress.ContentID,
-		progress.FileID,
-		progress.Location,
-		progress.Progress,
-		progress.UpdatedAt,
-	); err != nil {
-		return fmt.Errorf("upsert ebook reader progress: %w", err)
-	}
-	return nil
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := pgstore.LockHistoryCutoff(ctx, tx, progress.UserID, progress.ProfileID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, query, progress.UserID, progress.ProfileID, progress.ContentID, progress.FileID,
+			patch.Location, patch.Fraction, progress.UpdatedAt, patch.Finished, patch.HideFromContinue, newerOnly)
+		return err
+	})
 }

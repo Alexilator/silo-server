@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // handleMe — GET /abs/api/me (and /api/me), real ABS
@@ -71,6 +73,9 @@ func audiobookLibraryMap(lib AudiobookLibrary) map[string]any {
 		Provider:     absLibraryProvider,
 		Settings:     audiobookLibrarySettings(lib),
 	}
+	if lib.MediaType() == models.MediaTypePodcast {
+		out.MediaType, out.Icon = models.MediaTypePodcast, models.MediaTypePodcast
+	}
 	if out.Name == "" {
 		out.Name = VirtualLibraryName
 	}
@@ -98,11 +103,33 @@ func audiobookLibraryMap(lib AudiobookLibrary) map[string]any {
 	return m
 }
 
+// MediaType is the ABS library kind: ebooks and audiobooks are both books.
+func (lib AudiobookLibrary) MediaType() string {
+	switch strings.ToLower(strings.TrimSpace(lib.Type)) {
+	case models.MediaTypePodcast, keyPodcasts:
+		return models.MediaTypePodcast
+	default:
+		return LibraryMediaType
+	}
+}
+
+func (lib AudiobookLibrary) isEbook() bool {
+	kind := strings.ToLower(strings.TrimSpace(lib.Type))
+	return kind == models.MediaTypeEbook || kind == "ebooks"
+}
+
 // absLibrarySettings is the ABS library settings object.
 type absLibrarySettings struct {
-	CoverAspectRatio                   int      `json:"coverAspectRatio"`
-	DisableWatcher                     bool     `json:"disableWatcher"`
-	AutoScanCronExpression             *string  `json:"autoScanCronExpression"`
+	CoverAspectRatio              int     `json:"coverAspectRatio"`
+	DisableWatcher                bool    `json:"disableWatcher"`
+	AutoScanCronExpression        *string `json:"autoScanCronExpression"`
+	MarkAsFinishedPercentComplete *int    `json:"markAsFinishedPercentComplete"`
+	MarkAsFinishedTimeRemaining   int     `json:"markAsFinishedTimeRemaining"`
+	PodcastSearchRegion           string  `json:"podcastSearchRegion,omitempty"`
+	*absBookSettings
+}
+
+type absBookSettings struct {
 	SkipMatchingMediaWithAsin          bool     `json:"skipMatchingMediaWithAsin"`
 	SkipMatchingMediaWithIsbn          bool     `json:"skipMatchingMediaWithIsbn"`
 	AudiobooksOnly                     bool     `json:"audiobooksOnly"`
@@ -110,8 +137,6 @@ type absLibrarySettings struct {
 	HideSingleBookSeries               bool     `json:"hideSingleBookSeries"`
 	OnlyShowLaterBooksInContinueSeries bool     `json:"onlyShowLaterBooksInContinueSeries"`
 	MetadataPrecedence                 []string `json:"metadataPrecedence"`
-	MarkAsFinishedPercentComplete      *int     `json:"markAsFinishedPercentComplete"`
-	MarkAsFinishedTimeRemaining        int      `json:"markAsFinishedTimeRemaining"`
 }
 
 // audiobookLibrarySettings is the library's ABS settings, truthful to Silo
@@ -120,10 +145,15 @@ type absLibrarySettings struct {
 // lowest priority first (folder names, then audio tags). coverAspectRatio 1
 // is square, the audiobook cover shape.
 func audiobookLibrarySettings(lib AudiobookLibrary) absLibrarySettings {
-	return absLibrarySettings{
+	settings := absLibrarySettings{
 		CoverAspectRatio:            1,
 		DisableWatcher:              !lib.WatcherEnabled,
-		MetadataPrecedence:          []string{"folderStructure", "audioMetatags"},
 		MarkAsFinishedTimeRemaining: 10,
 	}
+	if lib.MediaType() == models.MediaTypePodcast {
+		settings.PodcastSearchRegion = "us"
+	} else {
+		settings.absBookSettings = &absBookSettings{MetadataPrecedence: []string{"folderStructure", "audioMetatags"}}
+	}
+	return settings
 }

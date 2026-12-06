@@ -2,8 +2,8 @@
 
 Silo serves an Audiobookshelf-compatible API on its own listener (`audiobookshelf_compat.listen`,
 13378 by default; `cmd/silo/abs_listener.go`) so Audiobookshelf apps can use a Silo server. The
-code is `internal/audiobooks/abs/` and `internal/audiobooks/abssocket/`. Audiobooks are a beta
-library kind, and this compatibility layer is beta with them.
+code is `internal/audiobooks/abs/` and `internal/audiobooks/abssocket/`. The listener is beta.
+It exposes audiobook and ebook libraries as `book`, and local podcast libraries as `podcast`.
 
 ## Contract
 
@@ -17,6 +17,22 @@ client and the server disagree, follow the server.
 
 When the reference version moves, bump `ServerVersion` only after the comparison below runs
 clean against the new release.
+
+### Ebooks and local podcasts
+
+- An ebook has an `ebookFile` and no audio tracks. The primary file is the first accessible
+  EPUB, or the first reader-supported file in catalog order. `GET /api/items/{id}/ebook` serves
+  it; appending its `ino` selects a particular file. Both forms accept `HEAD` and byte ranges.
+  The listener serves the advertised format without converting it. A single loose file downloads
+  directly; a book in a folder downloads as a ZIP containing only its cataloged editions.
+  `ebookLocation` and `ebookProgress` share Silo's native, per-profile reading position. A page
+  turn uploaded after a reset cannot restore the old passage if it carries the earlier timestamp.
+- A podcast library item is a show. Each scanned episode has one audio track. The show ID is
+  the `libraryItemId`; playback, listening history and resume use the `episodeId`. A phone can
+  download an existing track with the account's download permission and sync its position after
+  listening offline. Playing, finishing or resetting one episode leaves the others alone.
+- The listener does not subscribe to feeds, fetch episodes onto the server or modify source
+  files. Public shares and catalog edits remain audiobook-only.
 
 ### Where Silo differs on purpose
 
@@ -32,7 +48,9 @@ clean against the new release.
   otherwise; admin routes need that acting admin, and the operator's acting-admin policy holds
   as on `/api/v2` (it can take admin powers away, not add them; a socket has no client address
   for it). Progress, bookmarks, playlists and sessions are
-  per profile. Collections are library-wide and only administrators change them, as in
+  per profile. Silo numbers libraries in the order the profile sees them. Audiobookshelf keeps
+  their server-wide `displayOrder`, including gaps left by hidden libraries.
+  Collections are library-wide and only administrators change them, as in
   Audiobookshelf. Item-tag restrictions and guest accounts are refused. A series or collection
   RSS feed, whose URLs need no sign-in, is shown (`include=rssfeed`, `rss_feed_open`) only to
   users who may read every book it serves, since a profile's maturity limit or libraries can
@@ -57,6 +75,9 @@ clean against the new release.
   answered `304`.
 - **Transcoding.** HLS runs on Silo's transcode nodes when they exist; a segment request past
   what the transcode has written waits for it instead of Audiobookshelf's 404-and-restart.
+- **Ebook responses.** Silo sends the original filename in an inline `Content-Disposition`
+  and `Cache-Control: private, no-cache` so a shared cache cannot serve a profile's ebook.
+  Audiobookshelf omits the disposition and sends `public, max-age=0`.
 - **Server administration.** Server settings accept only what Silo can honor (the library
   watcher); notifications (Apprise) are not available; backups are Silo's, restored through
   Silo; the server version is the reference release and `Source` is `silo`.
@@ -101,7 +122,7 @@ is the cwd and `python3 -I`.
 Build the fixture library on the machine that will host both servers:
 
 ```sh
-python3 -I scripts/abscompat/fixture_library.py <dir> --librivox
+python3 -I scripts/abscompat/fixture_library.py <audiobook-dir> --librivox --reader-fixtures <reader-dir>
 ```
 
 It generates edge-case books with ffmpeg (chaptered M4B with embedded art, a two-disc book whose
@@ -109,6 +130,10 @@ discs hold same-named files, FLAC with a folder cover and a `Bonus` folder, Opus
 AAC, M4A with chapters, a loose file in the library root, a truncated part, untagged books) and
 downloads five public-domain LibriVox books (a two-book series in `Author/Series/N - Title`
 folders, multi-file MP3 books, M4B books with chapters).
+
+`--reader-fixtures` also writes `ebooks/Ada Lab/Passages/Passages.epub` and the `podcasts/Field Notes`
+show under `<reader-dir>`. The EPUB has two chapters with numbered passages. The two MP3s,
+`Arrival` and `Departure`, are 60 and 120 seconds long. `--librivox` is optional for these fixtures.
 
 ### 2. Servers
 
@@ -123,15 +148,21 @@ folders, multi-file MP3 books, M4B books with chapters).
   fallback and file details are current.
 - Keep other audiobook libraries out of the test account's view: the comparison matches books by
   their path in the `Audiobooks` library.
+- For ebook and podcast runs, mount the generated `ebooks` and `podcasts` directories read-only
+  at `/ebooks` and `/podcasts` on **both** servers. Create libraries named `Ebooks` and `Podcasts`
+  and scan them. On Audiobookshelf use **Book** with the `audiobookshelf` icon and **Podcast**
+  with the `podcast` icon. On Silo choose **Ebooks** and **Podcasts**. Match the accounts'
+  visible libraries, download permission and explicit-content permission on the two servers.
 - Put the credentials in an env file kept off the repository: `TEST_USER`/`TEST_PASS` for the
   shared account, `ABS_ROOT_USER`/`ABS_ROOT_PASS` for the reference admin,
   `SILO_ADMIN_USER`/`SILO_ADMIN_PASS` for the Silo admin.
 
 ### 3. API comparison
 
-`scripts/abscompat/absdiff.py` signs in to both servers, finds each book on both by its folder,
-replaces server IDs with stable tokens, and diffs each response by JSON path. The specs in
-`scripts/abscompat/specs/` are the request sets:
+`scripts/abscompat/absdiff.py` signs in to both servers and matches items by their paths.
+It replaces server IDs with stable tokens and compares library order within the account's
+visible libraries. It then diffs each response by JSON path. The request sets live in
+`scripts/abscompat/specs/`:
 
 | Spec | What it covers |
 |---|---|
@@ -141,6 +172,8 @@ replaces server IDs with stable tokens, and diffs each response by JSON path. Th
 | `progress.json` | Progress ids, hide from Continue Listening, listening sessions, search limits |
 | `transcode.json` | Direct play vs HLS for formats the client can't play |
 | `collections-admin.json` | Collection writes (run with the admin accounts) |
+| `ebooks.json` | Ebook browse, file and range bytes, page turns, Continue Reading and reset |
+| `podcasts.json` | Episode browse, search, downloads, offline sync, playback, independent resume and reset |
 
 ```sh
 python3 -I scripts/abscompat/absdiff.py --real <ref-url> --silo <silo-abs-url> \
@@ -148,6 +181,11 @@ python3 -I scripts/abscompat/absdiff.py --real <ref-url> --silo <silo-abs-url> \
   --allow scripts/abscompat/allow.json --fail-on-diff
 # admin specs: --real-account ABS_ROOT --silo-account SILO_ADMIN
 ```
+
+For `ebooks.json` add `--library Ebooks --root /ebooks`; for `podcasts.json` add
+`--library Podcasts --root /podcasts`. Use a separate output directory and fresh test account
+for each run. These specs compare the SHA-256 of downloaded bytes, including the second episode,
+so two responses of the same length can still fail the comparison.
 
 `<dir>/report.md` lists each call with status codes and its open differences: missing and extra
 keys, type differences, value differences, list length and order, headers. `<dir>/<call>.json`
@@ -185,6 +223,19 @@ and an M4B with chapters (seek, chapter skip, crossing a file boundary, speed, s
 format the platform can't play directly (Opus on iOS) to exercise HLS; progress sync and resume
 on a second device; mark finished and not finished; reset progress; remove from Continue
 Listening; bookmarks; download and offline playback, then offline progress upload; stats.
+
+For an iOS client that supports reading or podcasts, record the app name and version, iOS
+version and Silo build. Check these flows on the reference and repeat them on Silo:
+
+1. Open *Passages*, turn to “Departure, passage 7.” in the second chapter, and close the reader.
+   Reopen from Continue Reading after relaunch. Check the same passage on a second sign-in
+   using the same profile. Hide, finish and reset the book; check the home shelves after each action.
+2. Play *Arrival* to 15 seconds. Download *Departure*, go offline, listen to 43 seconds and
+   reconnect. Reopen both episodes. Check that they resume at their own positions and that each
+   episode's history shows its own session. Reset *Arrival* and reopen *Departure* again.
+3. Use a second profile without ebook-library access. Confirm the library, item and file are
+   unavailable. Use an account without download permission to stream an episode and confirm
+   that saving its file is refused.
 
 Covers, author images and the socket need the Silo server's artwork storage and listener to be
 reachable from the device. When the artwork storage is only reachable from the server's host, an

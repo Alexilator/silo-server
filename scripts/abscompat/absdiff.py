@@ -24,6 +24,8 @@ match an entry of the allowlist are reported as accepted; --fail-on-diff exits
 """
 import argparse
 import base64
+import email.message
+import hashlib
 import json
 import os
 import re
@@ -62,6 +64,10 @@ class Side:
         self.ids = {}
         self.items = {}
         self.libs = {}
+        self.library_ids = {}
+        self.folder_ids = {}
+        self.media_ids = {}
+        self.visible_library_order = {}
 
     def req(self, method, path, body=None, raw=False, headers=None, auth=True):
         hdrs = {"Accept": "application/json", "User-Agent": "absdiff/1.0"}
@@ -79,16 +85,19 @@ class Side:
                 status, rh = resp.status, dict(resp.headers)
                 if raw:
                     length = 0
+                    digest = hashlib.sha256()
                     while True:
                         chunk = resp.read(65536)
                         if not chunk:
                             break
                         length += len(chunk)
+                        digest.update(chunk)
                     return {
                         "status": status,
                         "ms": int((time.time() - t0) * 1000),
                         "ctype": rh.get("Content-Type", ""),
                         "len": length,
+                        "sha256": digest.hexdigest(),
                         "headers": rh,
                     }
                 content = resp.read()
@@ -123,6 +132,12 @@ def canon(s):
 
 def book_key(full, roots):
     """The book's folder (or loose file) relative to its library folder."""
+    media = full.get("media") or {}
+    if media.get("ebookFile") and not media.get("audioFiles"):
+        ebook_path = media["ebookFile"]["metadata"]["path"]
+        for root in roots:
+            if ebook_path.startswith(root):
+                return canon(ebook_path[len(root):])
     key = canon(full.get("relPath"))
     if key:
         return key
@@ -147,10 +162,13 @@ def discover(side, library, root):
     libs = side.req("GET", "/api/libraries")["json"]
     libs = libs.get("libraries", libs) if isinstance(libs, dict) else libs
     side.libs = {lib["name"]: lib for lib in libs}
+    if side.name == "real":
+        orders = sorted(lib["displayOrder"] for lib in libs)
+        side.visible_library_order = {order: rank for rank, order in enumerate(orders, 1)}
     for lib in libs:
-        m[lib["id"]] = f"<lib:{lib['name']}>"
+        m[lib["id"]] = side.library_ids[lib["id"]] = f"<lib:{lib['name']}>"
         for f in lib.get("folders", []):
-            m[f["id"]] = f"<folder:{lib['name']}>"
+            m[f["id"]] = side.folder_ids[f["id"]] = f"<folder:{lib['name']}:{f['fullPath']}>"
     lib = side.libs.get(library)
     if lib is None:
         raise SystemExit(f"{side.name}: no library named {library!r}")
@@ -168,10 +186,14 @@ def discover(side, library, root):
         side.items[key] = full
         m[it["id"]] = f"<item:{key}>"
         media = full.get("media") or {}
-        if media.get("id") and media["id"] != it["id"]:
-            m[media["id"]] = f"<media:{key}>"
+        if media.get("id"):
+            side.media_ids[media["id"]] = f"<media:{key}>"
+            m.setdefault(media["id"], side.media_ids[media["id"]])
         for f in (full.get("libraryFiles") or []) + (media.get("audioFiles") or []):
             m.setdefault(f["ino"], f"<ino:{key}/{f['metadata']['relPath']}>")
+        for episode in media.get("episodes") or []:
+            filename = episode["audioFile"]["metadata"]["filename"]
+            m[episode["id"]] = f"<episode:{key}/{filename}>"
         md = media.get("metadata") or {}
         for a in md.get("authors") or []:
             m.setdefault(a["id"], f"<author:{canon(a['name'])}>")
@@ -192,19 +214,33 @@ def id_key(key):
     return key is not None and (key == "id" or key.endswith("Id") or key.endswith("Ids") or key == "ino")
 
 
-def normalize(obj, ids, key=None, parent=None):
+def normalize(obj, side, key=None, parent=None):
     """Replace server IDs with tokens. Short IDs (Silo's numeric user id "2")
     are replaced only under ID-named keys, so a value like a track number is
     never mistaken for one; map keys that are IDs are replaced too."""
+    ids = side.ids
     if isinstance(obj, dict):
-        return {(ids.get(k, k) if len(k) >= 6 else k): normalize(v, ids, k, obj) for k, v in obj.items()}
+        return {(ids.get(k, k) if len(k) >= 6 else k): normalize(v, side, k, obj) for k, v in obj.items()}
     if isinstance(obj, list):
-        return [normalize(v, ids, key, parent) for v in obj]
+        return [normalize(v, side, key, parent) for v in obj]
+    if key == "displayOrder" and type(obj) is int and isinstance(parent, dict) and "folders" in parent:
+        # Compare the same visible libraries; ABS leaves gaps for hidden libraries.
+        return side.visible_library_order.get(obj, obj)
     if isinstance(obj, str):
         if key in SECRET_KEYS:
             return "<secret>"
         if obj == ids.get(SELF_KEY) and (key in USER_ID_KEYS or (key == "id" and isinstance(parent, dict) and "username" in parent)):
             return "<user:self>"
+        # Silo can use "1" for both a library and its folder, and the same
+        # content ID for an item and its media. Compare references by role.
+        fields = parent if key == "id" and isinstance(parent, dict) else {}
+        if key in {"libraryId", "libraryIds", "librariesAccessible", "userDefaultLibraryId"} or "folders" in fields:
+            return side.library_ids.get(obj, obj)
+        if key == "folderId" or "fullPath" in fields:
+            return side.folder_ids.get(obj, obj)
+        if key in {"bookId", "podcastId", "mediaItemId"} or ("metadata" in fields and "tags" in fields):
+            if obj in side.media_ids:
+                return side.media_ids[obj]
         if obj in ids and (len(obj) >= 6 or id_key(key)):
             return ids[obj]
         for raw, tok in ids.items():
@@ -231,8 +267,12 @@ def elem_id(v):
     if not isinstance(v, dict):
         return None
     if isinstance(v.get("libraryItemId"), str) and "currentTime" in v and "isFinished" in v:
-        # A mediaProgress row: its id is the server's, the book is the identity.
+        # A progress row belongs to a book or one episode of a show.
         return "progress:" + v["libraryItemId"] + ":" + str(v.get("episodeId") or "")
+    item = v.get("libraryItem")
+    episode = (item if isinstance(item, dict) else v).get("recentEpisode")
+    if isinstance(episode, dict) and isinstance(episode.get("id"), str):
+        return "episode:" + episode["id"]
     if isinstance(v.get("id"), str):
         return v["id"]
     for k in ("libraryItem", "series", "author"):
@@ -335,7 +375,7 @@ def b64(s):
 RUN_NOW = int(time.time() * 1000)
 
 
-def context(side, aliases):
+def context(side, aliases, episodes=None):
     ctx = {"lib": side.lib["id"], "year": time.gmtime().tm_year, "now": RUN_NOW,
            "user": side.login_body["user"]["id"]}
     for alias, key in aliases.items():
@@ -358,6 +398,15 @@ def context(side, aliases):
             ctx[alias + "_series_fq"] = "series." + urllib.parse.quote(b64(md["series"][0]["id"]), safe="")
         if media.get("audioFiles"):
             ctx[alias + "_ino"] = media["audioFiles"][0]["ino"]
+        elif media.get("ebookFile"):
+            ctx[alias + "_ino"] = media["ebookFile"]["ino"]
+    for name, (show, filename) in (episodes or {}).items():
+        media = side.items.get(aliases[show], {}).get("media", {})
+        for episode in media.get("episodes") or []:
+            file = episode["audioFile"]
+            if file["metadata"]["filename"] == filename:
+                ctx[name], ctx[name + "_ino"] = episode["id"], file["ino"]
+                break
     return ctx
 
 
@@ -399,13 +448,30 @@ def accepted(rules, call, d):
             continue
         if r.get("kind", kind) != kind:
             continue
+        if r.get("real", d[4]) != d[4] or r.get("silo", d[5]) != d[5]:
+            continue
         if "within" in r and r["within"] not in where:
             continue
         return r.get("why", "allowed")
     return None
 
 
-HEADERS = ["Content-Type", "Content-Length", "Accept-Ranges", "Content-Disposition", "Cache-Control", "Location"]
+HEADERS = ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition", "Cache-Control", "Location"]
+
+
+def same_header(name, real, silo):
+    if real == silo:
+        return True
+    if name != "Content-Disposition" or not real or not silo:
+        return False
+
+    # Quoting an ASCII filename does not change it. Other parameters still matter.
+    def disposition(value):
+        message = email.message.Message()
+        message[name] = value
+        return message.get_params(header=name.lower())
+
+    return disposition(real) == disposition(silo)
 
 
 def render(lines, name, diffs, rules):
@@ -460,7 +526,7 @@ def main():
     with open(a.spec) as fh:
         spec = json.load(fh)
     aliases = spec.get("items", {})
-    ctx = {"real": context(real, aliases), "silo": context(silo, aliases)}
+    ctx = {side.name: context(side, aliases, spec.get("episodes")) for side in (real, silo)}
     unmatched = [k for k in aliases.values() if k not in real.items or k not in silo.items]
     rules = load_allow(a.allow)
     os.makedirs(a.out, exist_ok=True)
@@ -487,13 +553,15 @@ def main():
                     ctx[side.name][var] = v
                     if isinstance(v, str):
                         side.ids[v] = f"<cap:{var}>"
-        res = {"name": c["name"], "real_status": ra["status"], "silo_status": sa["status"],
+        res = {"name": c["name"], "method": c["method"], "real_status": ra["status"], "silo_status": sa["status"],
                "real_ms": ra.get("ms"), "silo_ms": sa.get("ms")}
         if c.get("raw"):
             res["real_len"], res["silo_len"] = ra.get("len"), sa.get("len")
             res["headers"] = {k: [ra.get("headers", {}).get(k), sa.get("headers", {}).get(k)] for k in HEADERS}
+            if c.get("compareBytes"):
+                res["digests"] = [ra.get("sha256"), sa.get("sha256")]
         else:
-            nr, ns = normalize(ra.get("json"), real.ids), normalize(sa.get("json"), silo.ids)
+            nr, ns = normalize(ra.get("json"), real), normalize(sa.get("json"), silo)
             d = []
             if ra.get("json") is not None or sa.get("json") is not None:
                 diff(nr, ns, "$", d)
@@ -519,19 +587,27 @@ def main():
             open_total += 1
         flag = "" if status_ok else (f"  (accepted: {status_why})" if status_why else "  **STATUS DIFFERS**")
         lines.append(f"## {r['name']}  real={r['real_status']} silo={r['silo_status']}{flag}")
+        if "digests" in r and (None in r["digests"] or r["digests"][0] != r["digests"][1]):
+            lines.append("- missing or different file bytes (SHA-256)")
+            open_total += 1
         if r.get("text") and r["text"][0] != r["text"][1]:
             lines.append(f"- text real={r['text'][0]!r} silo={r['text'][1]!r}")
             if not status_why:
                 open_total += 1
-        header_lines = [f"header {k}: real={rv!r} silo={sv!r}" for k, (rv, sv) in (r.get("headers") or {}).items()
-                        if rv != sv and k != "Content-Length"]
+        header_diffs = [(k, rv, sv, f"header {k}: real={rv!r} silo={sv!r}")
+                        for k, (rv, sv) in (r.get("headers") or {}).items()
+                        if (k != "Content-Length" or r["method"] == "HEAD") and not same_header(k, rv, sv)]
         if "real_len" in r and r["real_len"] != r["silo_len"]:
-            header_lines.append(f"body length real={r['real_len']} silo={r['silo_len']}")
-        if header_lines:
-            hwhy = accepted(rules, r["name"], ("headers", "$", "", "", "", "", ""))
-            if not hwhy:
+            rv, sv = r["real_len"], r["silo_len"]
+            header_diffs.append(("bodyLength", rv, sv, f"body length real={rv} silo={sv}"))
+        for key, rv, sv, line in header_diffs:
+            why = accepted(rules, r["name"], ("headers", "$." + key, "", "", rv, sv, ""))
+            if not why:
+                # Older rules cover the whole transfer, including its body length.
+                why = accepted(rules, r["name"], ("headers", "$", "", "", "", "", ""))
+            if not why:
                 open_total += 1
-            lines += [(f"- (accepted: {hwhy}) " if hwhy else "- ") + h for h in header_lines]
+            lines.append((f"- (accepted: {why}) " if why else "- ") + line)
         open_total += render(lines, r["name"], r.get("diffs", []), rules)
         lines.append("")
     lines.insert(2, f"open differences: {open_total}")

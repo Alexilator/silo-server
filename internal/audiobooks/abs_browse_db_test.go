@@ -120,7 +120,7 @@ func TestABSLibrarySearchDB(t *testing.T) {
 	if got, err := store.SearchLibraryNarrators(ctx, int64(folderID), "reedly", 5, all); err != nil || len(got) != 1 || got[0].Count != 1 {
 		t.Errorf("narrator search = %+v (err %v), want one narrator of one book", got, err)
 	}
-	if got, err := store.SearchLibraryGenres(ctx, int64(folderID), "fant", 5, all); err != nil || len(got) != 1 || got[0] != (abs.NameCount{Name: "Fantasy", Count: 2}) {
+	if got, err := store.SearchLibraryGenres(ctx, abs.AudiobookLibrary{ID: int64(folderID)}, "fant", 5, all); err != nil || len(got) != 1 || got[0] != (abs.NameCount{Name: "Fantasy", Count: 2}) {
 		t.Errorf("genre search = %+v (err %v), want Fantasy on two books", got, err)
 	}
 	if got, err := store.AudiobooksInLibrary(ctx, int64(folderID), []string{f.alpha, "missing"}, all); err != nil || len(got) != 1 || !got[f.alpha] {

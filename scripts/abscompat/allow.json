@@ -1,5 +1,5 @@
 {
- "_comment": "Accepted differences between Silo and Audiobookshelf 2.38.0 on the fixture library. Keys are call-name regexes; each entry matches a JSON path glob, optionally a kind (value, type, missing, extra, len, order, missing_el, extra_el, status) and optionally 'within' (a substring of the list element or values the difference belongs to). See docs/architecture/audiobookshelf-compat.md.",
+ "_comment": "Accepted differences between Silo and Audiobookshelf 2.38.0 on the fixture library. Keys are call-name regexes; each entry matches a JSON path glob, optionally a kind (value, type, missing, extra, len, order, missing_el, extra_el, headers, status), exact real/silo values or 'within' (a substring of the list element or values the difference belongs to). See docs/architecture/audiobookshelf-compat.md.",
  ".": [
   {
    "path": "$.Source",
@@ -383,6 +383,22 @@
    "path": "$",
    "kind": "headers",
    "why": "Silo's download service writes Content-Disposition without quotes"
+  }
+ ],
+ "^ebook file( by ino| HEAD)?$": [
+  {
+   "path": "$.Cache-Control",
+   "kind": "headers",
+   "real": "public, max-age=0",
+   "silo": "private, no-cache",
+   "why": "Silo revalidates the signed-in profile's access before reusing a cached ebook"
+  },
+  {
+   "path": "$.Content-Disposition",
+   "kind": "headers",
+   "real": null,
+   "silo": "inline; filename=Passages.epub",
+   "why": "the reader supplies the original filename for inline delivery"
   }
  ],
  "GET /api/me/sessions": [

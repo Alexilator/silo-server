@@ -1,10 +1,13 @@
 package abs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 
@@ -85,7 +88,7 @@ func (h *Handler) handleItem(w http.ResponseWriter, r *http.Request) {
 		absError(w, r, http.StatusForbidden, "resolve access", err)
 		return
 	}
-	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), contentID, access)
+	item, err := h.libraryItemByID(r.Context(), contentID, access)
 	if err != nil || item == nil {
 		writeABSStatus(w, http.StatusNotFound)
 		return
@@ -114,7 +117,7 @@ func (h *Handler) handleItem(w http.ResponseWriter, r *http.Request) {
 	}
 	out := libraryItemToWireMap(result)
 	if includeHas(include, "progress") {
-		out["userMediaProgress"] = h.itemProgress(r, a, contentID)
+		out["userMediaProgress"] = h.itemProgress(r, a, item, files, access)
 	}
 	if includeHas(include, "rssfeed") {
 		out["rssFeed"] = h.entityFeedMinified(r.Context(), FeedEntityLibraryItem, contentID)
@@ -126,17 +129,74 @@ func (h *Handler) handleItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (h *Handler) libraryItemByID(ctx context.Context, id string, access catalog.AccessFilter) (*models.MediaItem, error) {
+	if store, ok := h.deps.MediaStore.(interface {
+		GetLibraryItemByID(context.Context, string, catalog.AccessFilter) (*models.MediaItem, error)
+	}); ok {
+		return store.GetLibraryItemByID(ctx, id, access)
+	}
+	return h.deps.MediaStore.GetAudiobookByID(ctx, id, access)
+}
+
+func (h *Handler) libraryItemsByIDs(ctx context.Context, ids []string, access catalog.AccessFilter) (map[string]*models.MediaItem, error) {
+	if store, ok := h.deps.MediaStore.(interface {
+		GetLibraryItemsByIDs(context.Context, []string, catalog.AccessFilter) (map[string]*models.MediaItem, error)
+	}); ok {
+		return store.GetLibraryItemsByIDs(ctx, ids, access)
+	}
+	return h.deps.MediaStore.GetAudiobooksByIDs(ctx, ids, access)
+}
+
+func (h *Handler) libraryItemFiles(ctx context.Context, items []*models.MediaItem, access catalog.AccessFilter) (map[string][]*models.MediaFile, error) {
+	var books []string
+	other := map[string][]string{}
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		switch it.Type {
+		case models.MediaTypeEbook, models.MediaTypePodcast:
+			other[it.Type] = append(other[it.Type], it.ContentID)
+		default:
+			books = append(books, it.ContentID)
+		}
+	}
+	out, err := h.deps.MediaStore.GetMediaFilesForAudiobooks(ctx, books, access)
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string][]*models.MediaFile{}
+	}
+	for kind, ids := range other {
+		if store, ok := h.deps.MediaStore.(interface {
+			GetReaderFiles(context.Context, []string, string, catalog.AccessFilter) (map[string][]*models.MediaFile, error)
+		}); ok {
+			group, err := store.GetReaderFiles(ctx, ids, kind, access)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(out, group)
+			continue
+		}
+		for _, id := range ids {
+			out[id], err = h.deps.MediaStore.GetMediaFiles(ctx, id, access)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
 // itemProgress is the caller's progress row for an item in the ABS shape, or
 // nil when there is none. A failed read also yields nil so the book page
 // still opens.
-func (h *Handler) itemProgress(r *http.Request, a ctxAuth, contentID string) map[string]any {
-	if h.deps.ProgressStore == nil {
-		return nil
-	}
-	p, err := h.deps.ProgressStore.GetProgress(r.Context(), a.UserID, a.ProfileID, contentID)
+func (h *Handler) itemProgress(r *http.Request, a ctxAuth, item *models.MediaItem, files []*models.MediaFile, access catalog.AccessFilter) map[string]any {
+	p, err := h.readItemProgress(r.Context(), a, item, files, r.URL.Query().Get("episode"), access)
 	if err != nil {
 		slog.WarnContext(r.Context(), "abs item detail: media progress unavailable", "component", "audiobooks",
-			"user_id", a.UserID, "profile_id", a.ProfileID, "item_id", contentID, "err", err)
+			"user_id", a.UserID, "profile_id", a.ProfileID, "item_id", item.ContentID, "err", err)
 		return nil
 	}
 	if p == nil {
@@ -224,41 +284,78 @@ func (h *Handler) handleItemsInProgress(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	rows, err := h.deps.ProgressStore.ListProgressForAudiobooks(r.Context(), a.UserID, a.ProfileID, 25)
-	if err != nil {
-		absError(w, r, http.StatusInternalServerError, "request failed", err)
-		return
-	}
-
-	access, err := h.accessFilterForAuth(r.Context(), a)
+	ctx := r.Context()
+	access, err := h.accessFilterForAuth(ctx, a)
 	if err != nil {
 		absError(w, r, http.StatusForbidden, "resolve access", err)
 		return
 	}
-	lib := h.resolveDefaultLibrary(r.Context(), access)
-	baseURL := h.absBaseURL(r)
-	ids := make([]string, 0, len(rows))
-	for _, p := range rows {
-		if !p.IsFinished && p.CurrentSeconds > 0 {
-			ids = append(ids, p.ContentID)
-		}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 25
 	}
-	byID, err := h.deps.MediaStore.GetAudiobooksByIDs(r.Context(), ids, access)
+	rows, err := h.libraryProgress(ctx, a, access, min(limit, maxLibraryPageLimit), true)
 	if err != nil {
-		absError(w, r, http.StatusInternalServerError, "request failed", err)
+		absError(w, r, http.StatusInternalServerError, "load progress", err)
 		return
 	}
-	items := make([]any, 0, len(rows))
+	ids := make([]string, 0, len(rows))
 	for _, p := range rows {
-		if p.IsFinished || p.CurrentSeconds <= 0 {
-			continue
+		ids = append(ids, cmp.Or(p.LibraryItemID, p.ContentID))
+	}
+	byID, err := h.libraryItemsByIDs(ctx, ids, access)
+	if err != nil {
+		absError(w, r, http.StatusInternalServerError, "load items", err)
+		return
+	}
+	libs, err := h.deps.MediaStore.ListAudiobookLibraries(ctx, access)
+	if err != nil {
+		absError(w, r, http.StatusInternalServerError, "load libraries", err)
+		return
+	}
+	var podcasts []*models.MediaItem
+	for _, item := range byID {
+		if item.Type == models.MediaTypePodcast {
+			podcasts = append(podcasts, item)
 		}
-		si := byID[p.ContentID]
+	}
+	var files map[string][]*models.MediaFile
+	if len(podcasts) != 0 {
+		files, err = h.libraryItemFiles(ctx, podcasts, access)
+		if err != nil {
+			absError(w, r, http.StatusInternalServerError, "load episodes", err)
+			return
+		}
+	}
+	items := make([]map[string]any, 0, len(rows))
+	for _, p := range rows {
+		si := byID[cmp.Or(p.LibraryItemID, p.ContentID)]
 		if si == nil {
 			continue
 		}
-		mli := Minify(siloItemToLibraryItem(si, lib, baseURL))
-		wire := minifiedItemToWireMap(mli)
+		lib := pickLibrary(libs, nil)
+		if stats := si.AudiobookFiles; stats != nil {
+			for _, candidate := range libs {
+				if candidate.ID == int64(stats.MediaFolderID) {
+					lib = candidate
+					break
+				}
+			}
+		}
+		var ep *podcastEpisodeBase
+		if p.LibraryItemID != "" {
+			selected := episodeFiles(files[si.ContentID], p.ContentID)
+			if len(selected) == 0 || selected[0].PodcastEpisode == nil {
+				continue
+			}
+			lib = pickLibrary(libs, selected)
+			episode := episodeFromFile(si.ContentID, selected[0].ObservedRootPath, selected[0])
+			ep = &episode.podcastEpisodeBase
+		}
+		wire := minifiedItemToWireMap(listedItem(si, lib, "", false))
+		if ep != nil {
+			wire["recentEpisode"] = ep
+		}
 		wire["progressLastUpdate"] = p.UpdatedAt.UnixMilli()
 		items = append(items, wire)
 	}

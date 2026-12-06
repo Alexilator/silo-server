@@ -38,6 +38,7 @@ type MinifiedLibraryItem struct {
 
 // minifiedMedia is ABS Book.toOldJSONMinified.
 type minifiedMedia struct {
+	podcast       *podcastMedia
 	ID            string           `json:"id"`
 	Metadata      minifiedMetadata `json:"metadata"`
 	CoverPath     *string          `json:"coverPath"`
@@ -48,6 +49,14 @@ type minifiedMedia struct {
 	Duration      float64          `json:"duration"`
 	Size          int64            `json:"size"`
 	EbookFormat   *string          `json:"ebookFormat,omitempty"`
+}
+
+func (m minifiedMedia) MarshalJSON() ([]byte, error) {
+	if m.podcast != nil {
+		return json.Marshal(m.podcast.summary())
+	}
+	type book minifiedMedia
+	return json.Marshal(book(m))
 }
 
 // minifiedMetadata is ABS Book.oldMetadataToJSONMinified: flat author and
@@ -113,7 +122,8 @@ func Minify(item LibraryItem) MinifiedLibraryItem {
 		IsInvalid:        item.IsInvalid,
 		MediaType:        item.MediaType,
 		Media: minifiedMedia{
-			ID: item.Media.ID,
+			podcast: item.Media.podcast,
+			ID:      item.Media.ID,
 			Metadata: minifiedMetadata{
 				Title:             m.Title,
 				TitleIgnorePrefix: m.TitleIgnorePrefix,

@@ -46,17 +46,23 @@ func (noopMediaStore) ListAudiobooksCollapsed(context.Context, int64, int, int, 
 func (noopMediaStore) SearchAudiobooks(context.Context, int64, string, int, catalog.AccessFilter) ([]*models.MediaItem, error) {
 	return nil, nil
 }
+func (noopMediaStore) SearchPodcasts(context.Context, int64, string, int, catalog.AccessFilter) ([]*models.MediaItem, error) {
+	return nil, nil
+}
+func (noopMediaStore) ListPodcastEpisodes(context.Context, int64, PodcastEpisodeQuery, catalog.AccessFilter) ([]*models.MediaFile, int, error) {
+	return nil, 0, nil
+}
 func (noopMediaStore) LibraryFilterData(context.Context, int64, catalog.AccessFilter) (FilterData, error) {
 	return FilterData{}, nil
 }
 func (noopMediaStore) ListLibraryNarrators(context.Context, int64, catalog.AccessFilter) ([]NarratorSummary, error) {
 	return nil, nil
 }
-func (noopMediaStore) LibraryStats(context.Context, int64, catalog.AccessFilter) (LibraryStats, error) {
+func (noopMediaStore) LibraryStats(context.Context, AudiobookLibrary, catalog.AccessFilter) (LibraryStats, error) {
 	return LibraryStats{}, nil
 }
 
-func (noopMediaStore) LibraryTotals(context.Context, int64, catalog.AccessFilter) (LibraryTotals, error) {
+func (noopMediaStore) LibraryTotals(context.Context, AudiobookLibrary, catalog.AccessFilter) (LibraryTotals, error) {
 	return LibraryTotals{}, nil
 }
 func (noopMediaStore) ListContinueSeriesShelf(context.Context, int64, string, string, int, catalog.AccessFilter) ([]ContinueSeriesEntry, int, error) {
@@ -101,7 +107,7 @@ func (noopMediaStore) ListLibrarySeriesPage(context.Context, int64, SeriesQuery,
 func (noopMediaStore) SearchLibraryNarrators(context.Context, int64, string, int, catalog.AccessFilter) ([]NameCount, error) {
 	return nil, nil
 }
-func (noopMediaStore) SearchLibraryGenres(context.Context, int64, string, int, catalog.AccessFilter) ([]NameCount, error) {
+func (noopMediaStore) SearchLibraryGenres(context.Context, AudiobookLibrary, string, int, catalog.AccessFilter) ([]NameCount, error) {
 	return nil, nil
 }
 func (noopMediaStore) GetMediaFilesForAudiobooks(context.Context, []string, catalog.AccessFilter) (map[string][]*models.MediaFile, error) {

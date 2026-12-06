@@ -57,10 +57,11 @@ func New(settings SettingsReader) *Service {
 // handler dereferences MediaStore from many request paths and a nil store
 // would panic on the first request. BuildABSHandler validates this at startup.
 type ABSHandlerDeps struct {
-	Pool     *pgxpool.Pool
-	Items    *catalog.ItemRepository
-	Files    *scanner.FileRepository
-	Settings serversettings.SettingsStore // encrypting decorator in production
+	Pool        *pgxpool.Pool
+	Items       *catalog.ItemRepository
+	Files       *scanner.FileRepository
+	EbookReader abs.EbookReader
+	Settings    serversettings.SettingsStore // encrypting decorator in production
 	// DemoSettings reads demo.enabled for sign-out (the shared
 	// demomode.Setting in production); nil reads Settings directly.
 	DemoSettings abs.DemoSettingsReader
@@ -249,6 +250,7 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		UserStateEvents:      userStateEvents,
 		Audit:                deps.Audit,
 		MediaStore:           mediaStore,
+		EbookReader:          deps.EbookReader,
 		TokenStore:           tokenStore,
 		CredValidator:        credValidator,
 		ProfileVerifier:      profileVerifier,

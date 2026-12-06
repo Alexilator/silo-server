@@ -1,0 +1,20 @@
+{
+ "items": {"ebook": "Ada Lab/Passages/Passages.epub"},
+ "calls": [
+  {"name": "ebook libraries", "method": "GET", "path": "/api/libraries"},
+  {"name": "ebook library stats", "method": "GET", "path": "/api/libraries/{lib}/stats"},
+  {"name": "ebook browse", "method": "GET", "path": "/api/libraries/{lib}/items?minified=1&limit=10"},
+  {"name": "ebook search", "method": "GET", "path": "/api/libraries/{lib}/search?q=Passages"},
+  {"name": "ebook detail", "method": "GET", "path": "/api/items/{ebook}?expanded=1"},
+  {"name": "ebook file", "method": "GET", "path": "/api/items/{ebook}/ebook", "raw": true, "compareBytes": true},
+  {"name": "ebook file by ino", "method": "GET", "path": "/api/items/{ebook}/ebook/{ebook_ino}", "headers": {"Range": "bytes=0-63"}, "raw": true, "compareBytes": true},
+  {"name": "ebook file HEAD", "method": "HEAD", "path": "/api/items/{ebook}/ebook", "raw": true},
+  {"name": "download ebook edition", "method": "GET", "path": "/api/items/{ebook}/file/{ebook_ino}/download", "raw": true, "compareBytes": true},
+  {"name": "ebook page turn", "method": "PATCH", "path": "/api/me/progress/{ebook}", "body": {"ebookLocation": "epubcfi(/6/4!/4/16/1:3)", "ebookProgress": 0.65}},
+  {"name": "ebook resume", "method": "GET", "path": "/api/me/progress/{ebook}", "capture": {"pid": "id"}},
+  {"name": "ebook item progress", "method": "GET", "path": "/api/items/{ebook}?expanded=1&include=progress"},
+  {"name": "ebook continue reading", "method": "GET", "path": "/api/libraries/{lib}/personalized"},
+  {"name": "ebook reset", "method": "DELETE", "path": "/api/me/progress/{pid}"},
+  {"name": "ebook after reset", "method": "GET", "path": "/api/me/progress/{ebook}"}
+ ]
+}
