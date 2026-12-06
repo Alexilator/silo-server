@@ -140,6 +140,7 @@ type ItemsQuery struct {
 	UserID             string
 	ProfileID          string
 	SkipHiddenProgress bool
+	EbookOnly          bool // Use native reading positions for an ebook library.
 }
 
 // Progress filter values real ABS clients send (libraryItemsBookFilters.js).

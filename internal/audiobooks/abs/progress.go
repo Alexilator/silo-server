@@ -2,8 +2,10 @@ package abs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -105,6 +107,7 @@ type ListeningSessionQuery struct {
 	ProfileID string
 	// ContentID, when set, keeps one book's sessions.
 	ContentID string
+	EpisodeID string
 	// StartedFrom and StartedBefore, when set, bound when the sessions
 	// started.
 	StartedFrom   time.Time
@@ -121,6 +124,7 @@ type ReportedPlay struct {
 	ProfileID       string
 	ClientSessionID string
 	ContentID       string
+	EpisodeID       string
 	MediaFileID     *int
 	PositionSeconds float64
 	// ListeningSeconds is the client's running listening total for its
@@ -133,10 +137,11 @@ type ReportedPlay struct {
 // LocalSessionDetails are the fields of a client's local session that
 // Audiobookshelf stores with it and returns in its session reads.
 type LocalSessionDetails struct {
-	LibraryID   string
-	DeviceInfo  json.RawMessage // the Audiobookshelf deviceInfo object
-	MediaPlayer string
-	PlayMethod  int
+	LibraryID    string
+	EpisodeTitle string
+	DeviceInfo   json.RawMessage // the Audiobookshelf deviceInfo object
+	MediaPlayer  string
+	PlayMethod   int
 	// StartTimeSeconds is the position the client's session started at.
 	StartTimeSeconds float64
 	// DurationSeconds is the book's duration.
@@ -151,6 +156,7 @@ type LocalSession struct {
 	// ID is the client's id for the session.
 	ID               string
 	ContentID        string
+	EpisodeID        string
 	PositionSeconds  float64
 	ListeningSeconds float64 // the client's running total for the session
 	// StartedAt and UpdatedAt are the client's times for the session.
@@ -177,9 +183,13 @@ type FinalSync struct {
 // as the ABS handlers use it. Intentionally narrow — only the fields the ABS
 // wire format cares about.
 type ProgressRow struct {
-	UserID          string
-	ProfileID       string
-	ContentID       string
+	UserID    string
+	ProfileID string
+	ContentID string
+	// LibraryItemID is the parent show when ContentID is an episode.
+	LibraryItemID   string
+	EbookFileID     int
+	EbookLocation   string
 	CurrentSeconds  float64
 	DurationSeconds float64
 	ProgressPct     float64
@@ -195,6 +205,8 @@ type ABSPlaybackSession struct {
 	UserID                 string
 	ProfileID              string
 	ContentID              string
+	EpisodeID              string
+	EpisodeTitle           string
 	MediaFileID            *int
 	TimeListeningSeconds   int
 	CurrentPositionSeconds float64
@@ -257,11 +269,27 @@ func (h *Handler) handleGetMyProgress(w http.ResponseWriter, r *http.Request) {
 // and the user object (login, authorize, refresh, /me) share it, so every
 // endpoint reports the same rows.
 func (h *Handler) accessibleProgress(ctx context.Context, a ctxAuth, access catalog.AccessFilter) ([]map[string]any, error) {
-	out := make([]map[string]any, 0)
-	if h.deps.ProgressStore == nil {
-		return out, nil
+	rows, err := h.libraryProgress(ctx, a, access, 500, false)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := h.deps.ProgressStore.ListProgressForAudiobooks(ctx, a.UserID, a.ProfileID, 500)
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, progressRowToABS(row))
+	}
+	return out, nil
+}
+
+func (h *Handler) libraryProgress(ctx context.Context, a ctxAuth, access catalog.AccessFilter, limit int, inProgressOnly bool) ([]ProgressRow, error) {
+	if h.deps.ProgressStore == nil {
+		return nil, nil
+	}
+	if store, ok := h.deps.ProgressStore.(interface {
+		ListLibraryProgress(context.Context, string, string, int, bool, catalog.AccessFilter) ([]ProgressRow, error)
+	}); ok {
+		return store.ListLibraryProgress(ctx, a.UserID, a.ProfileID, limit, inProgressOnly, access)
+	}
+	rows, err := h.deps.ProgressStore.ListProgressForAudiobooks(ctx, a.UserID, a.ProfileID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -275,11 +303,12 @@ func (h *Handler) accessibleProgress(ctx context.Context, a ctxAuth, access cata
 	if err != nil {
 		return nil, err
 	}
+	out := make([]ProgressRow, 0, len(rows))
 	for _, p := range rows {
-		if byID[p.ContentID] == nil {
+		if byID[p.ContentID] == nil || inProgressOnly && (p.IsFinished || p.CurrentSeconds <= 0) {
 			continue
 		}
-		out = append(out, progressRowToABS(p))
+		out = append(out, p)
 	}
 	return out, nil
 }
@@ -314,16 +343,6 @@ func (h *Handler) handleGetItemProgress(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, progressRowToABS(*row))
 }
 
-// handleGetEpisodeProgress — GET /api/me/progress/{libraryItemId}/{episodeId}
-// A book has no episodes, so Audiobookshelf finds no progress.
-func (h *Handler) handleGetEpisodeProgress(w http.ResponseWriter, r *http.Request) {
-	if a, ok := absAuthFrom(r); !ok || a.UserID == "" {
-		writeABSStatus(w, http.StatusUnauthorized)
-		return
-	}
-	writeABSStatus(w, http.StatusNotFound)
-}
-
 // requireProgressByID returns the caller's progress row a /me/progress/{id}
 // route names: by the mediaProgress id the server emits (ProgressID), or by
 // a library item id. A row for a book outside the caller's access is not
@@ -339,6 +358,7 @@ func (h *Handler) requireProgressByID(w http.ResponseWriter, r *http.Request, a 
 		return nil, false
 	}
 	ctx := r.Context()
+	episodeID := chi.URLParam(r, "episodeId")
 	contentID, err := h.deps.ProgressStore.ResolveProgressID(ctx, a.UserID, a.ProfileID, id)
 	if err != nil {
 		absError(w, r, http.StatusInternalServerError, "request failed", err)
@@ -347,12 +367,30 @@ func (h *Handler) requireProgressByID(w http.ResponseWriter, r *http.Request, a 
 	if contentID == "" {
 		contentID = id
 	}
-	item, err := h.deps.MediaStore.GetAudiobookByID(ctx, contentID, access)
+	if contentID != id && episodeID == "" {
+		p, err := h.deps.ProgressStore.GetProgress(ctx, a.UserID, a.ProfileID, contentID)
+		if err != nil {
+			absError(w, r, http.StatusInternalServerError, "load progress", err)
+			return nil, false
+		}
+		if p != nil && p.LibraryItemID != "" {
+			contentID, episodeID = p.LibraryItemID, p.ContentID
+		}
+	}
+	item, err := h.libraryItemByID(ctx, contentID, access)
 	if err != nil || item == nil {
 		writeABSStatus(w, http.StatusNotFound)
 		return nil, false
 	}
-	row, err := h.deps.ProgressStore.GetProgress(ctx, a.UserID, a.ProfileID, contentID)
+	var files []*models.MediaFile
+	if item.Type == models.MediaTypeEbook || item.Type == models.MediaTypePodcast {
+		files, err = h.deps.MediaStore.GetMediaFiles(ctx, contentID, access)
+		if err != nil {
+			absError(w, r, http.StatusInternalServerError, "load progress files", err)
+			return nil, false
+		}
+	}
+	row, err := h.readItemProgress(ctx, a, item, files, episodeID, access)
 	if err != nil {
 		absError(w, r, http.StatusInternalServerError, "request failed", err)
 		return nil, false
@@ -364,18 +402,33 @@ func (h *Handler) requireProgressByID(w http.ResponseWriter, r *http.Request, a 
 	return row, true
 }
 
+func (h *Handler) readItemProgress(ctx context.Context, a ctxAuth, item *models.MediaItem, files []*models.MediaFile, episodeID string, access catalog.AccessFilter) (*ProgressRow, error) {
+	if (item.Type == models.MediaTypePodcast) != (episodeID != "") {
+		return nil, nil
+	}
+	if item.Type == models.MediaTypeEbook {
+		return h.readEbookProgress(ctx, a, item.ContentID, files, access)
+	}
+	if h.deps.ProgressStore == nil || (episodeID != "" && len(episodeFiles(files, episodeID)) == 0) {
+		return nil, nil
+	}
+	row, err := h.deps.ProgressStore.GetProgress(ctx, a.UserID, a.ProfileID, cmp.Or(episodeID, item.ContentID))
+	if row != nil && episodeID != "" {
+		row.LibraryItemID = item.ContentID
+	}
+	return row, err
+}
+
 // progressBody is a progress payload: the PATCH /api/me/progress/{id} body,
 // and one entry of PATCH /api/me/progress/batch/update. Every field is
 // optional; an absent one leaves the stored value as it is.
 //
 // EbookProgress / EbookLocation are emitted by the ABS clients (AudioBooth's
-// BooksService writes them on every page turn). Silo does not persist ebook
-// position for Audiobookshelf clients; the fields are accepted and ignored so
-// the client write succeeds. progress is derived from currentTime and
-// duration, so the payload's value is ignored too.
+// BooksService writes them on every page turn). Audio progress is derived
+// from currentTime and duration.
 type progressBody struct {
 	LibraryItemID             string   `json:"libraryItemId"`
-	EpisodeID                 *string  `json:"episodeId"`
+	EpisodeID                 string   `json:"episodeId"`
 	CurrentTime               *float64 `json:"currentTime"`
 	Duration                  *float64 `json:"duration"`
 	IsFinished                *bool    `json:"isFinished"`
@@ -428,17 +481,27 @@ func (h *Handler) handleSetItemProgress(w http.ResponseWriter, r *http.Request) 
 		writeABSStatus(w, http.StatusServiceUnavailable)
 		return
 	}
-	item, err := h.visibleAudiobook(r.Context(), a, contentID)
-	if err != nil {
-		absError(w, r, http.StatusInternalServerError, "lookup item", err)
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
 		return
 	}
-	if item == nil {
-		writeABSText(w, http.StatusNotFound, "Library item not found")
-		return
+	body.LibraryItemID = contentID
+	if id := chi.URLParam(r, "episodeId"); id != "" {
+		body.EpisodeID = id
 	}
-	row, err := h.deps.ProgressStore.ApplyProgress(r.Context(), body.patch(a, contentID))
-	if err != nil {
+	row, err := h.applyItemProgress(r.Context(), a, body, access)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		text := "Library item not found"
+		if body.EpisodeID != "" {
+			text = "Episode not found"
+		}
+		writeABSText(w, http.StatusNotFound, text)
+		return
+	case errors.Is(err, errInvalidEbookProgress):
+		writeABSText(w, http.StatusBadRequest, err.Error())
+		return
+	case err != nil:
 		absError(w, r, http.StatusInternalServerError, "request failed", err)
 		return
 	}
@@ -447,6 +510,43 @@ func (h *Handler) handleSetItemProgress(w http.ResponseWriter, r *http.Request) 
 		h.publishUserState(r.Context(), a, []userStateChange{body.stateChange(*row)}, false)
 	}
 	writeABSStatus(w, http.StatusOK)
+}
+
+var errInvalidEbookProgress = errors.New("ebookProgress must be between 0 and 1")
+
+func (h *Handler) applyItemProgress(ctx context.Context, a ctxAuth, b progressBody, access catalog.AccessFilter) (*ProgressRow, error) {
+	item, err := h.libraryItemByID(ctx, b.LibraryItemID, access)
+	if err != nil {
+		return nil, err
+	}
+	if item == nil || (item.Type == models.MediaTypePodcast) != (b.EpisodeID != "") {
+		return nil, ErrNotFound
+	}
+	key := cmp.Or(b.EpisodeID, b.LibraryItemID)
+	patch := b.patch(a, key)
+	switch item.Type {
+	case models.MediaTypeEbook:
+		return h.applyEbookProgress(ctx, a, b, patch.LastUpdate, access)
+	case models.MediaTypePodcast:
+		files, err := h.deps.MediaStore.GetMediaFiles(ctx, item.ContentID, access)
+		if err != nil {
+			return nil, err
+		}
+		selected := episodeFiles(files, b.EpisodeID)
+		if len(selected) == 0 {
+			return nil, ErrNotFound
+		}
+		if patch.Duration == nil {
+			patch.Duration = new(bookDurationSeconds(selected))
+		}
+		patch.SkipIfStoredNewer = !patch.LastUpdate.IsZero()
+		patch.NotResetSince = patch.LastUpdate
+	}
+	row, err := h.deps.ProgressStore.ApplyProgress(ctx, patch)
+	if row != nil && b.EpisodeID != "" {
+		row.LibraryItemID = item.ContentID
+	}
+	return row, err
 }
 
 // stateChange is the change a progress write made to the book: a watched
@@ -479,21 +579,16 @@ func (h *Handler) handleBatchUpdateProgress(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	updated := false
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
+		return
+	}
 	var changes []userStateChange
 	for _, body := range bodies {
-		if body.EpisodeID != nil && *body.EpisodeID != "" {
-			continue // a book has no episodes
-		}
-		item, err := h.visibleAudiobook(r.Context(), a, body.LibraryItemID)
-		if err != nil {
-			slog.WarnContext(r.Context(), "abs batch progress lookup failed", "component", "audiobooks",
-				"content_id", body.LibraryItemID, "error", err)
+		row, err := h.applyItemProgress(r.Context(), a, body, access)
+		if errors.Is(err, ErrNotFound) {
 			continue
 		}
-		if item == nil {
-			continue
-		}
-		row, err := h.deps.ProgressStore.ApplyProgress(r.Context(), body.patch(a, body.LibraryItemID))
 		if err != nil {
 			slog.WarnContext(r.Context(), "abs batch progress update failed", "component", "audiobooks",
 				"content_id", body.LibraryItemID, "error", err)
@@ -578,7 +673,7 @@ func (h *Handler) handleSessionSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// ABS answers 500 when the session's book is gone.
-	item, err := h.visibleAudiobook(r.Context(), a, sess.ContentID)
+	item, err := h.visibleSessionItem(r.Context(), a, sess)
 	if err != nil {
 		absError(w, r, http.StatusInternalServerError, "lookup item", err)
 		return
@@ -618,14 +713,14 @@ func (h *Handler) mirrorSessionSync(ctx context.Context, a ctxAuth, sess ABSPlay
 		if duration <= 0 {
 			duration = sess.DurationSeconds
 		}
-		if duration <= 0 {
+		if duration <= 0 && sess.EpisodeID == "" {
 			duration = audiobookDurationSeconds(item)
 		}
 		position := p.CurrentTime
 		patch := ProgressPatch{
 			UserID:        a.UserID,
 			ProfileID:     a.ProfileID,
-			ContentID:     sess.ContentID,
+			ContentID:     cmp.Or(sess.EpisodeID, sess.ContentID),
 			CurrentTime:   &position,
 			Duration:      &duration,
 			NotResetSince: sess.StartedAt,
@@ -637,6 +732,9 @@ func (h *Handler) mirrorSessionSync(ctx context.Context, a ctxAuth, sess ABSPlay
 		if err != nil {
 			slog.WarnContext(ctx, "abs session sync: save progress failed", "component", "audiobooks",
 				"session_id", sess.ID, "content_id", sess.ContentID, "error", err)
+		}
+		if row != nil && sess.EpisodeID != "" {
+			row.LibraryItemID = sess.ContentID
 		}
 		h.emitItemProgress(ctx, a, row, sess.ID, storedDeviceDescription(sess.DeviceInfo))
 	}
@@ -672,7 +770,7 @@ func (h *Handler) handleSessionClose(w http.ResponseWriter, r *http.Request) {
 	var item *models.MediaItem
 	if final != nil {
 		var lookupErr error
-		item, lookupErr = h.visibleAudiobook(r.Context(), a, sess.ContentID)
+		item, lookupErr = h.visibleSessionItem(r.Context(), a, sess)
 		if lookupErr != nil {
 			slog.WarnContext(r.Context(), "abs session close: item lookup failed", "component", "audiobooks",
 				"session_id", sid, "content_id", sess.ContentID, "error", lookupErr)
@@ -707,7 +805,7 @@ func (h *Handler) handleSessionClose(w http.ResponseWriter, r *http.Request) {
 	h.emitSessionClosed(r, a, sess, item)
 	// The syncs saved the progress without announcing it, as native
 	// playback's heartbeats do; the close announces it, as a native stop.
-	h.publishUserState(r.Context(), a, []userStateChange{playStoppedChange(sess.ContentID)}, true)
+	h.publishUserState(r.Context(), a, []userStateChange{playStoppedChange(cmp.Or(sess.EpisodeID, sess.ContentID))}, true)
 	writeABSStatus(w, http.StatusOK)
 }
 
@@ -759,7 +857,7 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		writeABSStatus(w, http.StatusNotFound)
 		return
 	}
-	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), sess.ContentID, access)
+	item, err := h.libraryItemByID(r.Context(), sess.ContentID, access)
 	if err != nil || item == nil {
 		writeABSStatus(w, http.StatusNotFound)
 		return
@@ -769,7 +867,30 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		writeABSStatus(w, http.StatusInternalServerError)
 		return
 	}
+	if sess.EpisodeID != "" && len(episodeFiles(files, sess.EpisodeID)) == 0 {
+		writeABSStatus(w, http.StatusNotFound)
+		return
+	}
 	writeJSON(w, http.StatusOK, h.playbackSessionForClient(r, access, sess, item, files))
+}
+
+func (h *Handler) visibleSessionItem(ctx context.Context, a ctxAuth, sess ABSPlaybackSession) (*models.MediaItem, error) {
+	if sess.EpisodeID == "" {
+		return h.visibleAudiobook(ctx, a, sess.ContentID)
+	}
+	access, err := h.accessFilterForAuth(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	item, err := h.libraryItemByID(ctx, sess.ContentID, access)
+	if err != nil || item == nil || item.Type != models.MediaTypePodcast {
+		return nil, err
+	}
+	files, err := h.deps.MediaStore.GetMediaFiles(ctx, sess.ContentID, access)
+	if err != nil || len(episodeFiles(files, sess.EpisodeID)) == 0 {
+		return nil, err
+	}
+	return item, nil
 }
 
 // visibleAudiobook returns the audiobook when the caller can see it, (nil, nil)
@@ -795,7 +916,7 @@ func progressRowToABS(p ProgressRow) map[string]any {
 	lastMs := p.UpdatedAt.UnixMilli()
 	out := map[string]any{
 		"id":            ProgressID(p.UserID, p.ProfileID, p.ContentID),
-		"libraryItemId": p.ContentID,
+		"libraryItemId": cmp.Or(p.LibraryItemID, p.ContentID),
 		"mediaItemId":   p.ContentID,
 		"currentTime":   p.CurrentSeconds,
 		"duration":      p.DurationSeconds,
@@ -813,6 +934,16 @@ func progressRowToABS(p ProgressRow) map[string]any {
 	out["hideFromContinueListening"] = p.HideFromContinue
 	out["ebookLocation"] = nil
 	out["ebookProgress"] = 0
+	if p.LibraryItemID != "" {
+		out["episodeId"], out["mediaItemType"] = p.ContentID, "podcastEpisode"
+	}
+	if p.EbookFileID != 0 {
+		out["ebookLocation"], out["ebookProgress"] = optString(p.EbookLocation), p.ProgressPct
+		out["progress"] = 0
+		if p.IsFinished {
+			out["progress"] = 1
+		}
+	}
 	if p.IsFinished {
 		out["finishedAt"] = lastMs
 	}

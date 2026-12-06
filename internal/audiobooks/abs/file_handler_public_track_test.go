@@ -66,7 +66,7 @@ func (f *fakePlaybackSessionStore) ListListeningSessions(_ context.Context, q Li
 	for _, id := range f.order {
 		s := f.sessions[id]
 		if s.TimeListeningSeconds > 0 && sameABSPrincipal(ctxAuth{UserID: q.UserID, ProfileID: q.ProfileID}, s.UserID, s.ProfileID) &&
-			(q.ContentID == "" || s.ContentID == q.ContentID) {
+			(q.ContentID == "" || s.ContentID == q.ContentID) && (q.EpisodeID == "" || s.EpisodeID == q.EpisodeID) {
 			out = append(out, s)
 		}
 	}
@@ -99,6 +99,7 @@ func (f *fakePlaybackSessionStore) StartReportedPlay(_ context.Context, p Report
 	}
 	f.reported[p.ClientSessionID] = newID
 	f.sessions[newID] = ABSPlaybackSession{ID: newID, UserID: p.UserID, ProfileID: p.ProfileID, ContentID: p.ContentID,
+		EpisodeID: p.EpisodeID, EpisodeTitle: p.Details.EpisodeTitle,
 		MediaFileID: p.MediaFileID, CurrentPositionSeconds: p.PositionSeconds, StartedAt: time.Now(), ReportOnly: true}
 	return ReportedPlayState{ID: newID, StartedAt: f.sessions[newID].StartedAt}, nil
 }
@@ -123,6 +124,7 @@ func (f *fakePlaybackSessionStore) RecordLocalSession(_ context.Context, ls Loca
 		d := ls.Details
 		f.order = append(f.order, id)
 		s = ABSPlaybackSession{ID: id, UserID: ls.UserID, ProfileID: ls.ProfileID, ContentID: ls.ContentID,
+			EpisodeID: ls.EpisodeID, EpisodeTitle: d.EpisodeTitle,
 			StartedAt: ls.StartedAt, ClosedAt: &now, ReportOnly: true, LibraryID: d.LibraryID, DeviceInfo: d.DeviceInfo,
 			MediaPlayer: d.MediaPlayer, PlayMethod: d.PlayMethod, StartTimeSeconds: d.StartTimeSeconds, DurationSeconds: d.DurationSeconds}
 	}

@@ -2,19 +2,40 @@ package handlers
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
 // EbookProgressEventStore preserves the newest client event for an ebook.
 // Equal timestamps retain the stored event, including its file and location.
 type EbookProgressEventStore interface {
 	UpsertNewer(context.Context, EbookReaderProgress) error
+}
+
+// PatchReaderProgress merges a reader client's optional location, fraction
+// and explicit finished flag in the same ordered row used by the native API.
+func (h *EbookReaderHandler) PatchReaderProgress(ctx context.Context, p EbookReaderProgress, patch models.EbookProgressPatch, filter catalog.AccessFilter) error {
+	if _, err := h.ResolveReaderFile(ctx, p.ContentID, p.FileID, filter); err != nil {
+		return err
+	}
+	if fraction := patch.Fraction; fraction != nil && (math.IsNaN(*fraction) || math.IsInf(*fraction, 0) || *fraction < 0 || *fraction > 1) {
+		return &APIError{Status: http.StatusBadRequest, Message: "progress must be between 0 and 1"}
+	}
+	if p.UpdatedAt.IsZero() || p.UpdatedAt.After(time.Now()) {
+		return &APIError{Status: http.StatusBadRequest, Message: "invalid progress timestamp"}
+	}
+	store, ok := h.ProgressStore.(interface {
+		mergeProgress(context.Context, EbookReaderProgress, models.EbookProgressPatch, bool) error
+	})
+	if !ok {
+		return &APIError{Status: http.StatusServiceUnavailable, Message: "Ordered ebook progress is not configured"}
+	}
+	return store.mergeProgress(ctx, p, patch, true)
 }
 
 // ReaderProgress loads the caller's progress after checking current item access.
@@ -69,14 +90,8 @@ func (h *EbookReaderHandler) SaveReaderProgress(ctx context.Context, progress Eb
 	if err := store.UpsertNewer(ctx, progress); err != nil {
 		return nil, err
 	}
-	current, err := h.ProgressStore.Get(ctx, progress.UserID, progress.ProfileID, progress.ContentID)
-	if err != nil {
-		return nil, err
-	}
-	if current == nil {
-		return nil, fmt.Errorf("ebook progress removed during save")
-	}
-	return current, nil
+	// A reset newer than this event leaves the profile without a position.
+	return h.ProgressStore.Get(ctx, progress.UserID, progress.ProfileID, progress.ContentID)
 }
 
 // EbookReaderCapability describes configured reader services without performing

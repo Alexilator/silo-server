@@ -40,7 +40,10 @@ var absMediaRoutes = func() []streamtelemetry.MediaRoute {
 			absRoute(http.MethodHead, prefix+"/items/{id}/download", streamtelemetry.ClassTransfer, false, "abs_user"),
 			absRoute(http.MethodGet, prefix+"/libraries/{libraryId}/download", streamtelemetry.ClassTransfer, false, "abs_user"),
 			absRoute(http.MethodHead, prefix+"/libraries/{libraryId}/download", streamtelemetry.ClassTransfer, false, "abs_user"),
+			absRoute(http.MethodGet, prefix+"/items/{id}/ebook", streamtelemetry.ClassTransfer, false, "abs_user"),
+			absRoute(http.MethodHead, prefix+"/items/{id}/ebook", streamtelemetry.ClassTransfer, false, "abs_user"),
 			absRoute(http.MethodGet, prefix+"/items/{id}/ebook/{fileid}", streamtelemetry.ClassTransfer, false, "abs_user"),
+			absRoute(http.MethodHead, prefix+"/items/{id}/ebook/{fileid}", streamtelemetry.ClassTransfer, false, "abs_user"),
 		)
 	}
 	return routes

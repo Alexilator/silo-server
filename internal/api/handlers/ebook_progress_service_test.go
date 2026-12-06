@@ -51,7 +51,10 @@ func ebookProgressTestPool(t *testing.T) *pgxpool.Pool {
 	if _, err = pool.Exec(t.Context(), `CREATE TABLE ebook_reader_progress (
  user_id integer NOT NULL, profile_id text NOT NULL, content_id text NOT NULL,
  file_id integer NOT NULL, location text NOT NULL, progress double precision NOT NULL,
- updated_at timestamptz NOT NULL, PRIMARY KEY(user_id,profile_id,content_id))`); err != nil {
+ abs_hide_from_continue boolean NOT NULL DEFAULT false, updated_at timestamptz NOT NULL, PRIMARY KEY(user_id,profile_id,content_id));
+ CREATE TABLE user_history_hidden_items (
+ user_id integer, profile_id text, media_item_id text, hidden_before timestamptz, removed_before timestamptz, updated_at timestamptz,
+ PRIMARY KEY(user_id,profile_id,media_item_id))`); err != nil {
 		t.Fatal(err)
 	}
 	return pool
@@ -127,6 +130,18 @@ func TestEbookProgressEventsPostgres(t *testing.T) {
 	if err != nil || got.Location != "new" || got.Progress != 0.4 {
 		t.Fatalf("profile isolation: %+v %v", got, err)
 	}
+	// A finished-state update uses the advertised primary file. Keep the
+	// passage if the reader previously used a different edition.
+	mark := other
+	mark.FileID++
+	mark.UpdatedAt = mark.UpdatedAt.Add(time.Minute)
+	if err := store.mergeProgress(ctx, mark, models.EbookProgressPatch{Finished: new(true)}, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err = store.Get(ctx, other.UserID, other.ProfileID, other.ContentID)
+	if err != nil || got == nil || got.FileID != other.FileID || got.Location != other.Location || got.Progress != 1 {
+		t.Fatalf("mark finished lost the saved edition: %+v, %v", got, err)
+	}
 	// V1 retains its unconditional server-time writes and legacy response.
 	legacy := event
 	legacy.UpdatedAt = time.Time{}
@@ -137,16 +152,12 @@ func TestEbookProgressEventsPostgres(t *testing.T) {
 	}
 
 	// Hiding history excludes the real stored row until new reading activity.
-	if _, err := pool.Exec(ctx, `CREATE TABLE user_history_hidden_items (
- user_id integer, profile_id text, media_item_id text, hidden_before timestamptz)`); err != nil {
-		t.Fatal(err)
-	}
 	got, err = store.Get(ctx, 1, "one", "book")
 	if err != nil || got == nil {
 		t.Fatalf("stored legacy progress: %+v %v", got, err)
 	}
 	hiddenAt := got.UpdatedAt
-	if _, err := pool.Exec(ctx, `INSERT INTO user_history_hidden_items VALUES (1, 'one', 'book', $1)`, hiddenAt); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO user_history_hidden_items (user_id, profile_id, media_item_id, hidden_before) VALUES (1, 'one', 'book', $1)`, hiddenAt); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := store.ListByContentIDs(ctx, 1, "one", []string{"book"})
@@ -166,6 +177,22 @@ func TestEbookProgressEventsPostgres(t *testing.T) {
 	if err != nil || len(rows) != 1 || !rows["book"].UpdatedAt.Equal(resumed.UpdatedAt) {
 		t.Fatalf("resumed reading history = %+v, %v", rows, err)
 	}
+
+	t.Run("a reset rejects an offline page turn", func(t *testing.T) {
+		old := event
+		if err := store.Delete(ctx, old.UserID, old.ProfileID, old.ContentID); err != nil {
+			t.Fatal(err)
+		}
+		if err := handler.PatchReaderProgress(ctx, old, models.EbookProgressPatch{Location: new("old passage")}, filter); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := store.Get(ctx, old.UserID, old.ProfileID, old.ContentID); err != nil || p != nil {
+			t.Fatalf("stale passage after reset: %+v, %v", p, err)
+		}
+		if p, err := handler.SaveReaderProgress(ctx, old, filter); err != nil || p != nil {
+			t.Fatalf("native save after reset: %+v, %v; want no position", p, err)
+		}
+	})
 }
 
 func TestEbookProgressAuthorizationBeforeWrite(t *testing.T) {

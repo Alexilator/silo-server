@@ -77,6 +77,17 @@ func fileMetadataFor(root, p string, size int64, mtime time.Time) FileMetadata {
 	}
 }
 
+func catalogLibraryFile(root string, f *models.MediaFile, kind string) LibraryFile {
+	var modified time.Time
+	if f.FileModifiedAt != nil {
+		modified = *f.FileModifiedAt
+	}
+	return LibraryFile{
+		Ino: inoForPath(f.FilePath), Metadata: fileMetadataFor(root, f.FilePath, f.FileSize, modified),
+		AddedAt: f.CreatedAt.UnixMilli(), UpdatedAt: f.UpdatedAt.UnixMilli(), FileType: kind,
+	}
+}
+
 // fileDuration is a file's length in seconds: the probe's fractional length
 // when recorded, else the whole seconds older rows carry.
 func fileDuration(f *models.MediaFile) float64 {
@@ -139,7 +150,7 @@ func absFileType(name string) string {
 		kind  string
 		types []string
 	}{
-		{"image", absImageTypes}, {fileTypeAudio, absAudioTypes}, {"ebook", absEbookTypes},
+		{"image", absImageTypes}, {fileTypeAudio, absAudioTypes}, {models.MediaTypeEbook, absEbookTypes},
 		{"text", absTextTypes}, {fileTypeMetadata, absMetadataTypes},
 	} {
 		for _, t := range c.types {
@@ -509,6 +520,14 @@ func listBookFolder(root string, files []*models.MediaFile) ([]folderEntry, erro
 	if root == "" {
 		return nil, nil
 	}
+	// Ebook and podcast directories can be shared by unrelated items.
+	if len(files) > 0 && files[0] != nil && (files[0].EbookFormat() != "" || files[0].BaseType == models.MediaTypePodcast) {
+		listing, truncated := appendMissingAuthorizedFiles(nil, files, map[string]bool{})
+		if truncated {
+			return nil, errItemFolderTooLarge
+		}
+		return listing, nil
+	}
 	if len(files) == 1 && files[0] != nil && files[0].FilePath == root {
 		info, err := fspath.Stat(root)
 		if err != nil {
@@ -748,14 +767,15 @@ func libraryRelPath(lib AudiobookLibrary, root string) (rel string, folder Audio
 	clean := filepath.Clean(root)
 	for _, f := range lib.Folders {
 		base := filepath.Clean(f.Path)
-		if clean == base || !strings.HasPrefix(clean, base+string(filepath.Separator)) {
+		prefix := strings.TrimSuffix(base, string(filepath.Separator)) + string(filepath.Separator)
+		if clean == base || !strings.HasPrefix(clean, prefix) {
 			continue
 		}
 		if ok && len(base) <= len(filepath.Clean(folder.Path)) {
 			continue
 		}
 		folder, ok = f, true
-		rel = filepath.ToSlash(strings.TrimPrefix(clean, base+string(filepath.Separator)))
+		rel = filepath.ToSlash(strings.TrimPrefix(clean, prefix))
 	}
 	if !ok && root != "" {
 		rel = path.Base(filepath.ToSlash(clean))

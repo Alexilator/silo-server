@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,6 +101,16 @@ var _ abs.MediaStore = (*ABSMediaStore)(nil)
 // it is of type 'audiobook'. Returns nil and a wrapped error for any other
 // outcome; the caller interprets a nil result as not-found.
 func (s *ABSMediaStore) GetAudiobookByID(ctx context.Context, contentID string, access catalog.AccessFilter) (*models.MediaItem, error) {
+	return s.getABSItem(ctx, contentID, access, true)
+}
+
+// GetLibraryItemByID also serves the read-only ebook and podcast surfaces.
+// Book editing, public shares and feeds keep their audiobook-only lookup.
+func (s *ABSMediaStore) GetLibraryItemByID(ctx context.Context, contentID string, access catalog.AccessFilter) (*models.MediaItem, error) {
+	return s.getABSItem(ctx, contentID, access, false)
+}
+
+func (s *ABSMediaStore) getABSItem(ctx context.Context, contentID string, access catalog.AccessFilter, audiobookOnly bool) (*models.MediaItem, error) {
 	items, err := s.Items.GetByIDsWithAccess(ctx, []string{contentID}, access)
 	if err != nil {
 		return nil, fmt.Errorf("abs_media_store: get audiobook %q: %w", contentID, err)
@@ -108,13 +119,44 @@ func (s *ABSMediaStore) GetAudiobookByID(ctx context.Context, contentID string, 
 		return nil, nil
 	}
 	item := items[0]
-	if item == nil || item.Type != "audiobook" {
+	if item == nil || !absItemType(item.Type) || (audiobookOnly && item.Type != audiobookItemType) {
 		return nil, nil
+	}
+	if item.Type != audiobookItemType {
+		access, err = s.accessForLibraryKind(ctx, item.Type, access)
+		if err != nil {
+			return nil, err
+		}
+		items, err = s.Items.GetByIDsWithAccess(ctx, []string{contentID}, access)
+		if err != nil || len(items) == 0 {
+			return nil, err
+		}
+		item = items[0]
 	}
 	// Hydrate authors + narrators so the ABS metadata mapper can fill
 	// authorName / narratorName on the response.
 	s.hydrateListing(ctx, []*models.MediaItem{item}, access, 0)
 	return item, nil
+}
+
+func absItemType(kind string) bool {
+	return kind == audiobookItemType || kind == models.MediaTypeEbook || kind == models.MediaTypePodcast
+}
+
+// An item can have copies in several folders. Direct item and file requests
+// for the new library kinds must use only enabled folders of that kind.
+func (s *ABSMediaStore) accessForLibraryKind(ctx context.Context, kind string, access catalog.AccessFilter) (catalog.AccessFilter, error) {
+	args := []any{[]string{kind, kind + "s"}}
+	conditions := []string{"enabled", "LOWER(BTRIM(type)) = ANY($1)"}
+	next := 2
+	appendLibraryAccessConditions("media_folders", access, &conditions, &args, &next)
+	rows, err := s.Pool.Query(ctx, `SELECT id FROM media_folders WHERE `+strings.Join(conditions, " AND "), args...)
+	if err != nil {
+		return access, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	access.AllowedLibraryIDs = append([]int{}, ids...)
+	return access, err
 }
 
 // GetAudiobooksByIDs batch-fetches audiobooks by content_id, hydrating people
@@ -123,6 +165,14 @@ func (s *ABSMediaStore) GetAudiobookByID(ctx context.Context, contentID string, 
 // handful of queries per item — up to ~500 single fetches on app open. Returns
 // a map keyed by content_id; missing or non-audiobook ids are omitted.
 func (s *ABSMediaStore) GetAudiobooksByIDs(ctx context.Context, contentIDs []string, access catalog.AccessFilter) (map[string]*models.MediaItem, error) {
+	return s.getItemsByIDs(ctx, contentIDs, access, true)
+}
+
+func (s *ABSMediaStore) GetLibraryItemsByIDs(ctx context.Context, contentIDs []string, access catalog.AccessFilter) (map[string]*models.MediaItem, error) {
+	return s.getItemsByIDs(ctx, contentIDs, access, false)
+}
+
+func (s *ABSMediaStore) getItemsByIDs(ctx context.Context, contentIDs []string, access catalog.AccessFilter, audiobookOnly bool) (map[string]*models.MediaItem, error) {
 	contentIDs, err := s.idsInALibrary(ctx, contentIDs)
 	if err != nil {
 		return nil, fmt.Errorf("abs_media_store: get audiobooks: %w", err)
@@ -135,19 +185,33 @@ func (s *ABSMediaStore) GetAudiobooksByIDs(ctx context.Context, contentIDs []str
 		return nil, fmt.Errorf("abs_media_store: get audiobooks: %w", err)
 	}
 	books := make([]*models.MediaItem, 0, len(items))
+	otherIDs := map[string][]string{}
 	for _, item := range items {
-		if item != nil && item.Type == "audiobook" {
+		if item != nil && item.Type == audiobookItemType {
 			books = append(books, item)
+		} else if !audiobookOnly && item != nil && absItemType(item.Type) {
+			otherIDs[item.Type] = append(otherIDs[item.Type], item.ContentID)
 		}
-	}
-	if len(books) == 0 {
-		return map[string]*models.MediaItem{}, nil
 	}
 	// Hydrate the whole set in a few queries rather than per item.
 	s.hydrateListing(ctx, books, access, 0)
 	out := make(map[string]*models.MediaItem, len(books))
 	for _, b := range books {
 		out[b.ContentID] = b
+	}
+	for kind, ids := range otherIDs {
+		scoped, err := s.accessForLibraryKind(ctx, kind, access)
+		if err != nil {
+			return nil, err
+		}
+		group, err := s.Items.GetByIDsWithAccess(ctx, ids, scoped)
+		if err != nil {
+			return nil, err
+		}
+		s.hydrateListing(ctx, group, scoped, 0)
+		for _, item := range group {
+			out[item.ContentID] = item
+		}
 	}
 	return out, nil
 }
@@ -238,21 +302,12 @@ func (s *ABSMediaStore) listAudiobooks(ctx context.Context, libraryID int64, lim
 		offset = 0
 	}
 
-	conditions := []string{"mi.type = 'audiobook'"}
 	args := []any{}
 	argIdx := 1
-	if libraryID != 0 {
-		conditions = append(conditions, fmt.Sprintf(`EXISTS (
-			SELECT 1 FROM media_item_libraries mil
-			WHERE mil.content_id = mi.content_id AND mil.media_folder_id = $%d
-		)`, argIdx))
-		args = append(args, int(libraryID))
-		argIdx++
-	}
-	appendAudiobookAccessConditions("mi", access, &conditions, &args, &argIdx)
 	// scope limits only the library and access; its arguments are a prefix of
 	// args, so a query may use it next to where.
-	scope := strings.Join(conditions, " AND ")
+	scope := audiobookScope(libraryID, access, &args, &argIdx)
+	conditions := []string{scope}
 	viewer := newABSViewer(q.UserID, q.ProfileID)
 	appendAudiobookFilterConditions(q, viewer, libraryID, access, &conditions, &args, &argIdx)
 	where := strings.Join(conditions, " AND ")
@@ -573,6 +628,14 @@ func audiobookItemsOrder(q abs.ItemsQuery, collapse bool, libraryID int64, viewe
 		}
 		keys = append(keys, sequence+` `+dir+` `+seqNulls)
 	case abs.SortProgress, abs.SortProgressCreatedAt, abs.SortProgressFinished:
+		if q.EbookOnly {
+			at := `ep.updated_at`
+			if sortBy == abs.SortProgressFinished {
+				at = `CASE WHEN ep.progress >= ` + nextArg(models.EbookFinishedProgressThreshold) + ` THEN ep.updated_at END`
+			}
+			keys = append(keys, `(SELECT `+at+ebookListingProgress(viewer, libraryID, access, nextArg)+`) `+dir+` NULLS LAST`)
+			break
+		}
 		join += ` LEFT JOIN user_watch_progress wp_sort ON wp_sort.media_item_id = mi.content_id AND wp_sort.user_id = ` +
 			nextArg(viewer.userID) + ` AND wp_sort.profile_id = ` + nextArg(viewer.profileID)
 		at := `wp_sort.updated_at`
@@ -598,6 +661,8 @@ func (s *ABSMediaStore) hydrateListing(ctx context.Context, items []*models.Medi
 		s.hydratePeople(ctx, items),
 		s.hydrateAudiobookSeries(ctx, items),
 		s.hydrateAudiobookRuntime(ctx, items, access, libraryID),
+		s.hydrateEbookSummaries(ctx, items, access, libraryID),
+		s.hydratePodcastSummaries(ctx, items, access, libraryID),
 		s.hydrateAudiobookAddedAt(ctx, items, access, libraryID),
 		s.hydrateAudiobookChapters(ctx, items),
 	} {
@@ -605,6 +670,72 @@ func (s *ABSMediaStore) hydrateListing(ctx context.Context, items []*models.Medi
 			slog.WarnContext(ctx, "abs listing hydration failed", "component", "audiobooks", "err", err)
 		}
 	}
+}
+
+// An ebook listing counts the same accessible editions as its detail and download routes.
+func (s *ABSMediaStore) hydrateEbookSummaries(ctx context.Context, items []*models.MediaItem, access catalog.AccessFilter, libraryID int64) error {
+	byID := make(map[string]*models.AudiobookFileStats)
+	var ids []string
+	for _, item := range items {
+		if item != nil && item.Type == models.MediaTypeEbook {
+			ids = append(ids, item.ContentID)
+			item.AudiobookFiles = &models.AudiobookFileStats{}
+			byID[item.ContentID] = item.AudiobookFiles
+		}
+	}
+	if len(ids) == 0 || s.Pool == nil {
+		return nil
+	}
+	args := []any{ids}
+	next := 2
+	scope := absFolderScope("mf.media_folder_id", libraryID, access, sqlArgAdder(&args, &next))
+	if ceiling := catalog.MediaFileQualityCeilingSQL("mf", access.MaxPlaybackQuality); ceiling != "" {
+		scope += ` AND ` + ceiling
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT mf.content_id, mf.file_path, COALESCE(mf.container, ''),
+		       mf.media_folder_id, COALESCE(NULLIF(mf.observed_root_path, ''), mf.file_path),
+		       COALESCE(mf.file_size, 0), COALESCE(mf.file_modified_at, mf.created_at), COALESCE(mf.probe_updated_at, mf.updated_at)
+		FROM media_files mf JOIN media_folders folder ON folder.id = mf.media_folder_id
+		WHERE mf.content_id = ANY($1) AND mf.base_type = 'ebook' AND mf.missing_since IS NULL
+		  AND folder.enabled AND LOWER(BTRIM(folder.type)) IN ('ebook', 'ebooks') AND `+scope+`
+		ORDER BY mf.id`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, path, container, root string
+		var folder int
+		var size int64
+		var modified, scanned time.Time
+		if err := rows.Scan(&id, &path, &container, &folder, &root, &size, &modified, &scanned); err != nil {
+			return err
+		}
+		format := models.EbookReaderFormat(path, container)
+		if format == "" {
+			continue
+		}
+		stats := byID[id]
+		if stats.NumFiles == 0 {
+			stats.MediaFolderID, stats.RootPath, stats.RootIsFile = folder, root, root == path
+			stats.OldestModifiedAt = modified
+		}
+		if stats.EbookFormat == "" || format == "epub" {
+			stats.EbookFormat = format
+		}
+		stats.NumFiles++
+		stats.Size += size
+		if modified.Before(stats.OldestModifiedAt) {
+			stats.OldestModifiedAt = modified
+		}
+		if modified.After(stats.NewestModifiedAt) {
+			stats.NewestModifiedAt = modified
+		}
+		if scanned.After(stats.ScannedAt) {
+			stats.ScannedAt = scanned
+		}
+	}
+	return rows.Err()
 }
 
 // hydrateAudiobookChapters sets AudiobookChapters on the books an admin gave
@@ -700,7 +831,7 @@ func (s *ABSMediaStore) hydrateAudiobookRuntime(ctx context.Context, items []*mo
 	}
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
-		if item != nil {
+		if item != nil && item.Type == audiobookItemType {
 			ids = append(ids, item.ContentID)
 		}
 	}
@@ -786,7 +917,7 @@ func (s *ABSMediaStore) hydrateAudiobookRuntime(ctx context.Context, items []*mo
 		return fmt.Errorf("abs_media_store: iterate audiobook durations: %w", err)
 	}
 	for _, item := range items {
-		if item == nil {
+		if item == nil || item.Type != audiobookItemType {
 			continue
 		}
 		r, ok := rollups[item.ContentID]
@@ -874,7 +1005,11 @@ func appendAudiobookFilterConditions(q abs.ItemsQuery, viewer absViewer, library
 	case abs.FilterShareOpen:
 		add(`EXISTS (SELECT 1 FROM abs_media_item_shares share WHERE share.media_item_id = mi.content_id AND (share.expires_at IS NULL OR share.expires_at > now()))`)
 	case abs.FilterProgress:
-		add(audiobookProgressCondition(filter.Value, q.SkipHiddenProgress, viewer, nextArg))
+		if q.EbookOnly {
+			add(ebookProgressCondition(q, viewer, libraryID, access, nextArg))
+		} else {
+			add(audiobookProgressCondition(filter.Value, q.SkipHiddenProgress, viewer, nextArg))
+		}
 	case abs.FilterMissing:
 		add(audiobookMissingCondition(filter.Value, libraryID, access, nextArg))
 	case abs.FilterTracks:
@@ -888,8 +1023,14 @@ func appendAudiobookFilterConditions(q abs.ItemsQuery, viewer absViewer, library
 			add(files + ` = 1`)
 		}
 	case abs.FilterEbooks:
-		if filter.Value == "ebook" || filter.Value == "supplementary" {
-			add(`FALSE`)
+		switch filter.Value {
+		case models.MediaTypeEbook:
+			add(`mi.type = 'ebook'`)
+		case "supplementary":
+			add(`mi.type = 'ebook' AND (SELECT COUNT(*) FROM media_files ef WHERE ef.content_id = mi.content_id AND ef.missing_since IS NULL AND ` +
+				absFolderScope("ef.media_folder_id", libraryID, access, nextArg) + `) > 1`)
+		case "none":
+			add(`mi.type <> 'ebook'`)
 		}
 	case abs.FilterIssues:
 		// ABS lists books whose files are missing or that have none. Silo
@@ -912,6 +1053,43 @@ func appendAudiobookFilterConditions(q abs.ItemsQuery, viewer absViewer, library
 
 // audiobookInSeriesSQL holds for a book in a series.
 const audiobookInSeriesSQL = `EXISTS (SELECT 1 FROM audiobook_series asx_f WHERE asx_f.content_id = mi.content_id)`
+
+// An ebook position is visible only with the file it was saved against.
+func ebookListingProgress(viewer absViewer, libraryID int64, access catalog.AccessFilter, nextArg func(any) string) string {
+	scope := absFolderScope("ef.media_folder_id", libraryID, access, nextArg)
+	if ceiling := catalog.MediaFileQualityCeilingSQL("ef", access.MaxPlaybackQuality); ceiling != "" {
+		scope += ` AND ` + ceiling
+	}
+	return ` FROM ebook_reader_progress ep JOIN media_files ef ON ef.id = ep.file_id AND ef.content_id = ep.content_id
+		WHERE ef.base_type = 'ebook' AND ef.missing_since IS NULL AND ` + scope + ` AND ep.user_id = ` + nextArg(viewer.userID) +
+		` AND ep.profile_id = ` + nextArg(viewer.profileID) + ` AND ep.content_id = mi.content_id`
+}
+
+func ebookProgressCondition(q abs.ItemsQuery, viewer absViewer, libraryID int64, access catalog.AccessFilter, nextArg func(any) string) string {
+	value := q.Filter.Value
+	if value == abs.ProgressAudioInProgress {
+		return `FALSE`
+	}
+	var cond string
+	switch value {
+	case abs.ProgressInProgress, abs.ProgressEbookInProgress:
+		cond = `ep.progress > 0 AND ep.progress < ` + nextArg(models.EbookFinishedProgressThreshold)
+	case abs.ProgressFinished, abs.ProgressEbookFinished, abs.ProgressNotFinished:
+		cond = `ep.progress >= ` + nextArg(models.EbookFinishedProgressThreshold)
+	case abs.ProgressNotStarted:
+		cond = `ep.progress > 0`
+	default:
+		return ""
+	}
+	if q.SkipHiddenProgress {
+		cond += ` AND NOT ep.abs_hide_from_continue`
+	}
+	exists := `EXISTS (SELECT 1` + ebookListingProgress(viewer, libraryID, access, nextArg) + ` AND ` + cond + `)`
+	if value == abs.ProgressNotStarted || value == abs.ProgressNotFinished {
+		return `NOT ` + exists
+	}
+	return exists
+}
 
 // audiobookCreditedSQL holds for a book crediting someone in the given role.
 func audiobookCreditedSQL(kind models.PersonKind) string {
@@ -1147,17 +1325,31 @@ func (s *ABSMediaStore) hydrateAudiobookSeries(ctx context.Context, items []*mod
 	return nil
 }
 
-// GetMediaFiles returns all media_files for the given content_id, ordered by
-// file_path so ABS clients receive a stable chapter ordering. Like
-// GetAudiobookByID it serves audiobooks only: any other item, such as a movie
-// the profile can see, has no files here, so the file routes cannot stream it.
+// GetMediaFiles returns the caller's audiobook parts in presentation order,
+// reader-supported ebook files in catalog order, or one track per podcast episode.
+// Other item kinds are not served on this listener.
 func (s *ABSMediaStore) GetMediaFiles(ctx context.Context, contentID string, access catalog.AccessFilter) ([]*models.MediaFile, error) {
 	items, err := s.Items.GetByIDsWithAccess(ctx, []string{contentID}, access)
 	if err != nil {
 		return nil, fmt.Errorf("abs_media_store: check media file access for %q: %w", contentID, err)
 	}
-	if len(items) == 0 || items[0] == nil || items[0].Type != "audiobook" {
+	if len(items) == 0 || items[0] == nil || !absItemType(items[0].Type) {
 		return []*models.MediaFile{}, nil
+	}
+	if kind := items[0].Type; kind != audiobookItemType {
+		access, err = s.accessForLibraryKind(ctx, kind, access)
+		if err != nil {
+			return nil, err
+		}
+		files, err := s.Files.GetByContentID(ctx, contentID)
+		if err != nil {
+			return nil, err
+		}
+		group := map[string][]*models.MediaFile{contentID: files}
+		if err := s.prepareLibraryFiles(ctx, group, kind, access); err != nil {
+			return nil, err
+		}
+		return group[contentID], nil
 	}
 	files, err := s.Files.GetByContentIDPresentation(ctx, contentID)
 	if err != nil {
@@ -1166,13 +1358,69 @@ func (s *ABSMediaStore) GetMediaFiles(ctx context.Context, contentID string, acc
 	return catalog.FilterMediaFilesByAccess(files, access), nil
 }
 
-// ListAudiobookLibraries returns media_folder rows where type='audiobooks'
-// (the canonical silo type for the audiobooks sub-plan).
+// Only cataloged reader files and episodes are exposed for non-audio-book
+// libraries. In particular, a shared directory is not an item's file list.
+func (s *ABSMediaStore) prepareLibraryFiles(ctx context.Context, grouped map[string][]*models.MediaFile, kind string, access catalog.AccessFilter) error {
+	var ids []string
+	for id, files := range grouped {
+		files = catalog.FilterMediaFilesByAccess(files, access)
+		kept := make([]*models.MediaFile, 0, len(files))
+		for _, f := range files {
+			switch {
+			case kind == models.MediaTypeEbook && f.EbookFormat() != "":
+				kept = append(kept, f)
+			case kind == models.MediaTypePodcast && f.BaseType == models.MediaTypePodcast && f.EpisodeID != "":
+				ids = append(ids, f.EpisodeID)
+				kept = append(kept, f)
+			}
+		}
+		grouped[id] = kept
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	episodes, err := catalog.NewEpisodeRepository(s.Pool).GetByIDs(ctx, ids)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]*models.Episode, len(episodes))
+	for _, ep := range episodes {
+		byID[ep.ContentID] = ep
+	}
+	for id, files := range grouped {
+		seen := make(map[string]bool)
+		grouped[id] = slices.DeleteFunc(files, func(f *models.MediaFile) bool {
+			ep := byID[f.EpisodeID]
+			if ep == nil || ep.SeriesID != id || seen[f.EpisodeID] {
+				return true
+			}
+			seen[f.EpisodeID] = true
+			f.PodcastEpisode = ep
+			return false
+		})
+	}
+	return nil
+}
+
+func (s *ABSMediaStore) GetReaderFiles(ctx context.Context, ids []string, kind string, access catalog.AccessFilter) (map[string][]*models.MediaFile, error) {
+	scoped, err := s.accessForLibraryKind(ctx, kind, access)
+	if err != nil {
+		return nil, err
+	}
+	group, err := s.Files.ListByContentIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	return group, s.prepareLibraryFiles(ctx, group, kind, scoped)
+}
+
+// ListAudiobookLibraries returns the enabled audiobook, ebook and podcast
+// libraries visible to the caller.
 func (s *ABSMediaStore) ListAudiobookLibraries(ctx context.Context, access catalog.AccessFilter) ([]abs.AudiobookLibrary, error) {
 	if s.Pool == nil {
 		return nil, nil
 	}
-	conditions := []string{"type IN ('audiobooks', 'audiobook')", "enabled = TRUE"}
+	conditions := []string{"LOWER(BTRIM(type)) IN ('audiobooks', 'audiobook', 'ebooks', 'ebook', 'podcasts', 'podcast')", "enabled = TRUE"}
 	args := []any{}
 	argIdx := 1
 	appendLibraryAccessConditions("media_folders", access, &conditions, &args, &argIdx)
@@ -1827,6 +2075,8 @@ func escapeLike(term string) string {
 func audiobookScope(libraryID int64, access catalog.AccessFilter, args *[]any, argIdx *int) string {
 	conditions := []string{`mi.type = 'audiobook'`}
 	if libraryID != 0 {
+		conditions[0] = fmt.Sprintf(`mi.type IN ('audiobook', 'ebook', 'podcast') AND
+			mi.type = (SELECT rtrim(lower(btrim(type)), 's') FROM media_folders WHERE id = $%d AND enabled)`, *argIdx)
 		conditions = append(conditions, fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM media_item_libraries mil
 			WHERE mil.content_id = mi.content_id AND mil.media_folder_id = $%d
@@ -1921,19 +2171,25 @@ func (s *ABSMediaStore) SearchLibraryNarrators(ctx context.Context, libraryID in
 // SearchLibraryGenres returns up to limit genres of books the viewer may see
 // in the library that contain term, most-used first, with their number of
 // such books.
-func (s *ABSMediaStore) SearchLibraryGenres(ctx context.Context, libraryID int64, term string, limit int, access catalog.AccessFilter) ([]abs.NameCount, error) {
-	if s.Pool == nil || strings.TrimSpace(term) == "" {
+func (s *ABSMediaStore) SearchLibraryGenres(ctx context.Context, lib abs.AudiobookLibrary, term string, limit int, access catalog.AccessFilter) ([]abs.NameCount, error) {
+	if s.Pool == nil {
 		return []abs.NameCount{}, nil
 	}
-	args := []any{likeContains(term)}
+	match, pattern := "g.genre ILIKE $1", likeContains(term)
+	if lib.MediaType() == models.MediaTypePodcast {
+		match, pattern = podcastSearchMatch("g.genre", "$1"), term
+	} else if strings.TrimSpace(term) == "" {
+		return []abs.NameCount{}, nil
+	}
+	args := []any{pattern}
 	argIdx := 2
-	scope := audiobookScope(libraryID, access, &args, &argIdx)
+	scope := audiobookScope(lib.ID, access, &args, &argIdx)
 	args = append(args, limit)
 	return s.queryNameCounts(ctx, "search genres", `
 		SELECT g.genre, COUNT(*)::int
 		FROM media_items mi
 		CROSS JOIN LATERAL unnest(mi.genres) AS g(genre)
-		WHERE g.genre ILIKE $1 AND `+scope+`
+		WHERE `+match+` AND `+scope+`
 		GROUP BY g.genre
 		ORDER BY COUNT(*) DESC, LOWER(g.genre)
 		LIMIT $`+strconv.Itoa(argIdx), args...)
@@ -1983,7 +2239,7 @@ func (s *ABSMediaStore) AudiobooksInLibrary(ctx context.Context, libraryID int64
 	args := []any{contentIDs}
 	argIdx := 2
 	scope := audiobookScope(libraryID, access, &args, &argIdx)
-	rows, err := s.Pool.Query(ctx, `SELECT mi.content_id FROM media_items mi WHERE mi.content_id = ANY($1) AND `+scope, args...)
+	rows, err := s.Pool.Query(ctx, `SELECT mi.content_id FROM media_items mi WHERE mi.type = 'audiobook' AND mi.content_id = ANY($1) AND `+scope, args...)
 	if err != nil {
 		return nil, fmt.Errorf("abs_media_store: audiobooks in library: %w", err)
 	}

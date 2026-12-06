@@ -346,6 +346,54 @@ func TestItemDownloadZipsTheBookFolder(t *testing.T) {
 	}
 }
 
+func TestEbookFolderDownloadIncludesOnlyItsEditions(t *testing.T) {
+	library := t.TempDir()
+	dir := filepath.Join(library, "Ada Lab", "Passages")
+	var files []*models.MediaFile
+	for i, name := range []string{"Passages.pdf", "Passages.epub"} {
+		path := filepath.Join(dir, name)
+		writeFixture(t, path, i+1)
+		files = append(files, &models.MediaFile{ID: i + 1, ContentID: "book", MediaFolderID: 7, ObservedRootPath: path, FilePath: path, BaseType: "ebook"})
+	}
+	writeFixture(t, filepath.Join(dir, "Another book.epub"), 10)
+	store := &fidelityStore{
+		lib:   AudiobookLibrary{ID: 7, Type: "ebooks", Folders: []AudiobookLibraryFolder{{ID: 3, Path: library}}},
+		items: map[string]*models.MediaItem{"book": {ContentID: "book", Title: "Passages", Type: "ebook"}},
+		files: map[string][]*models.MediaFile{},
+	}
+	h := New(Dependencies{MediaStore: store})
+	t.Cleanup(h.Close)
+	h.SetDownloads(newDownloadService(true, &downloadAccounts{}, files...))
+	download := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return serveItemRoute(t, h, http.MethodGet, "/api/items/book/download", map[string]string{"id": "book"}, h.handleItemDownload)
+	}
+	for count := 1; count <= len(files); count++ {
+		store.files["book"] = files[:count]
+		rec := download()
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/zip" {
+			t.Fatalf("ebook folder download: %d %v", rec.Code, rec.Header())
+		}
+		zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range zr.File {
+			names = append(names, entry.Name)
+		}
+		if !slices.Equal(names, []string{"Passages.pdf", "Passages.epub"}[:count]) {
+			t.Fatalf("unexpected ebook download entries: %q", names)
+		}
+	}
+	// An ebook directly under the library root downloads without a ZIP wrapper.
+	store.lib.Folders[0].Path = dir
+	store.files["book"] = files[1:]
+	if rec := download(); rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/epub+zip" || !bytes.Equal(rec.Body.Bytes(), []byte{1, 1}) {
+		t.Fatalf("loose ebook download: %d %v %q", rec.Code, rec.Header(), rec.Body)
+	}
+}
+
 // Each format's ffprobe output, captured from a real file, reaches the ABS
 // audio file exactly as Audiobookshelf 2.38 reported that file
 // (testdata/probe/<format>.abs.json): meta tags from the format's tags, or

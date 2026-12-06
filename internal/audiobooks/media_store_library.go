@@ -210,35 +210,49 @@ func (s *ABSMediaStore) ListLibraryNarrators(ctx context.Context, libraryID int6
 	})
 }
 
-// LibraryTotals sums the library's visible books as ABS getBookLibraryStats
-// does: their active files' size and duration, their audio file count, and
-// how many there are.
-func (s *ABSMediaStore) LibraryTotals(ctx context.Context, libraryID int64, access catalog.AccessFilter) (abs.LibraryTotals, error) {
+// libraryStatItems returns one row per visible item, including items without files.
+// Both library stat routes count one playable track per episode.
+func libraryStatItems(lib abs.AudiobookLibrary, access catalog.AccessFilter) (string, []any) {
+	args := []any{}
+	argIdx := 1
+	scope := audiobookScope(lib.ID, access, &args, &argIdx)
+	nextArg := sqlArgAdder(&args, &argIdx)
+	if lib.MediaType() == models.MediaTypePodcast {
+		folder := absFolderScope("f.media_folder_id", lib.ID, access, nextArg)
+		return `SELECT mi.content_id, mi.title, mi.genres, COALESCE(fs.size, 0)::bigint AS size,
+				COALESCE(fs.duration, 0)::float8 AS duration, fs.files
+			FROM media_items mi CROSS JOIN LATERAL (
+				SELECT SUM(track.file_size) AS size, SUM(track.duration) AS duration, COUNT(*) AS files
+				FROM episodes e JOIN LATERAL (` + podcastEpisodeFileSQL(folder, access) + `) track ON true
+				WHERE e.series_id = mi.content_id
+			) fs WHERE ` + scope, args
+	}
+	sizeScope := absFolderScope("mf.media_folder_id", lib.ID, access, nextArg)
+	statsScope := absFolderScope("fs.media_folder_id", lib.ID, access, nextArg)
+	return `SELECT mi.content_id, mi.title, mi.genres, COALESCE(sz.size, 0)::bigint AS size,
+			COALESCE(fs.duration, 0)::float8 AS duration, COALESCE(fs.files, 0)::bigint AS files
+		FROM media_items mi
+		LEFT JOIN (
+			SELECT mf.content_id, SUM(mf.file_size) AS size FROM media_files mf
+			WHERE mf.missing_since IS NULL AND ` + sizeScope + ` GROUP BY mf.content_id
+		) sz ON sz.content_id = mi.content_id
+		LEFT JOIN (
+			SELECT fs.content_id, SUM(fs.duration_seconds) AS duration, SUM(fs.active_file_count) AS files
+			FROM audiobook_item_file_stats fs WHERE ` + statsScope + ` GROUP BY fs.content_id
+		) fs ON fs.content_id = mi.content_id
+		WHERE ` + scope, args
+}
+
+// LibraryTotals sums visible items, their size, duration and audio file count.
+func (s *ABSMediaStore) LibraryTotals(ctx context.Context, lib abs.AudiobookLibrary, access catalog.AccessFilter) (abs.LibraryTotals, error) {
 	var t abs.LibraryTotals
 	if s.Pool == nil {
 		return t, errNoPool
 	}
-	args := []any{}
-	argIdx := 1
-	scope := audiobookScope(libraryID, access, &args, &argIdx)
-	nextArg := sqlArgAdder(&args, &argIdx)
-	sizeScope := absFolderScope("mf.media_folder_id", libraryID, access, nextArg)
-	statsScope := absFolderScope("fs.media_folder_id", libraryID, access, nextArg)
-	err := s.Pool.QueryRow(ctx, `
-		SELECT COUNT(*)::bigint,
-			COALESCE(SUM(sz.size), 0)::bigint,
-			COALESCE(SUM(fs.duration), 0)::float8,
-			COALESCE(SUM(fs.files), 0)::bigint
-		FROM media_items mi
-		LEFT JOIN (
-			SELECT mf.content_id, SUM(mf.file_size) AS size FROM media_files mf
-			WHERE mf.missing_since IS NULL AND `+sizeScope+` GROUP BY mf.content_id
-		) sz ON sz.content_id = mi.content_id
-		LEFT JOIN (
-			SELECT fs.content_id, SUM(fs.duration_seconds) AS duration, SUM(fs.active_file_count) AS files
-			FROM audiobook_item_file_stats fs WHERE `+statsScope+` GROUP BY fs.content_id
-		) fs ON fs.content_id = mi.content_id
-		WHERE `+scope, args...).Scan(&t.TotalItems, &t.TotalSize, &t.TotalDuration, &t.NumAudioFiles)
+	items, args := libraryStatItems(lib, access)
+	err := s.Pool.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(size), 0)::bigint,
+		COALESCE(SUM(duration), 0)::float8, COALESCE(SUM(files), 0)::bigint FROM (`+items+`) items`,
+		args...).Scan(&t.TotalItems, &t.TotalSize, &t.TotalDuration, &t.NumAudioFiles)
 	if err != nil {
 		return t, fmt.Errorf("abs_media_store: library totals: %w", err)
 	}
@@ -248,7 +262,7 @@ func (s *ABSMediaStore) LibraryTotals(ctx context.Context, libraryID int64, acce
 // LibraryStats aggregates the library's totals and top lists. A book's size
 // is the sum of its active files in the library; its duration and track count
 // come from the file stats the scanner keeps.
-func (s *ABSMediaStore) LibraryStats(ctx context.Context, libraryID int64, access catalog.AccessFilter) (abs.LibraryStats, error) {
+func (s *ABSMediaStore) LibraryStats(ctx context.Context, lib abs.AudiobookLibrary, access catalog.AccessFilter) (abs.LibraryStats, error) {
 	st := abs.LibraryStats{
 		LargestItems: []abs.StatsItemSize{}, AuthorsWithCount: []abs.StatsAuthor{},
 		GenresWithCount: []abs.StatsGenre{}, LongestItems: []abs.StatsItemLength{},
@@ -256,27 +270,9 @@ func (s *ABSMediaStore) LibraryStats(ctx context.Context, libraryID int64, acces
 	if s.Pool == nil {
 		return st, errNoPool
 	}
-	args := []any{}
-	argIdx := 1
-	scope := audiobookScope(libraryID, access, &args, &argIdx)
-	nextArg := sqlArgAdder(&args, &argIdx)
-	sizeScope := absFolderScope("mf.media_folder_id", libraryID, access, nextArg)
-	statsScope := absFolderScope("fs.media_folder_id", libraryID, access, nextArg)
+	items, args := libraryStatItems(lib, access)
 	rows, err := s.Pool.Query(ctx, `
-		WITH books AS MATERIALIZED (
-			SELECT mi.content_id, mi.title, mi.genres, COALESCE(sz.size, 0)::bigint AS size,
-				COALESCE(fs.duration, 0)::float8 AS duration, COALESCE(fs.files, 0)::int AS files
-			FROM media_items mi
-			LEFT JOIN (
-				SELECT mf.content_id, SUM(mf.file_size) AS size FROM media_files mf
-				WHERE mf.missing_since IS NULL AND `+sizeScope+` GROUP BY mf.content_id
-			) sz ON sz.content_id = mi.content_id
-			LEFT JOIN (
-				SELECT fs.content_id, SUM(fs.duration_seconds) AS duration, SUM(fs.active_file_count) AS files
-				FROM audiobook_item_file_stats fs WHERE `+statsScope+` GROUP BY fs.content_id
-			) fs ON fs.content_id = mi.content_id
-			WHERE `+scope+`
-		), authors AS (
+		WITH books AS MATERIALIZED (`+items+`), authors AS (
 			SELECT p.id, p.name, COUNT(DISTINCT b.content_id)::int AS books
 			FROM books b JOIN item_people ip ON ip.content_id = b.content_id AND ip.kind = `+strconv.Itoa(int(models.PersonKindAuthor))+`
 			JOIN people p ON p.id = ip.person_id

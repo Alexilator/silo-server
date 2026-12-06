@@ -1795,7 +1795,9 @@ func (s *Service) serveLocalFile(ctx context.Context, w http.ResponseWriter, r *
 		name = path
 	}
 	w.Header().Set("Content-Disposition", attachmentDisposition(name))
-	w.Header().Set("Content-Type", playback.MimeFromExtension(path))
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", playback.MimeFromExtension(path))
+	}
 	if etag != "" {
 		w.Header().Set("ETag", etag)
 	}

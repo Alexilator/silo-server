@@ -35,7 +35,7 @@ import (
 
 // handleLibraries — GET /abs/api/libraries (and /api/libraries)
 //
-// Returns the list of audiobook media_folders. ABS clients call this to
+// Returns the list of visible book and podcast libraries. ABS clients call this to
 // populate the library picker and to know which library IDs are valid.
 func (h *Handler) handleLibraries(w http.ResponseWriter, r *http.Request) {
 	access, _, err := h.accessFilterFromRequest(r)
@@ -53,9 +53,8 @@ func (h *Handler) handleLibraries(w http.ResponseWriter, r *http.Request) {
 	for _, lib := range libs {
 		m := audiobookLibraryMap(lib)
 		if withStats {
-			// ABS LibraryController.findAll adds getBookLibraryStats to each
-			// book library; the Android app asks for it on launch.
-			totals, err := h.deps.MediaStore.LibraryTotals(r.Context(), lib.ID, access)
+			// The Android app requests file, duration and item totals on launch.
+			totals, err := h.deps.MediaStore.LibraryTotals(r.Context(), lib, access)
 			if err != nil {
 				absError(w, r, http.StatusInternalServerError, "library stats", err)
 				return
@@ -139,10 +138,11 @@ func (h *Handler) handleLibraryItems(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, page := libraryPaging(q)
 	envelope := newLibraryItemsPage(q, limit, page)
-	collapse := q.Get("collapseseries") == "1"
+	envelope.MediaType = lib.MediaType()
+	collapse := q.Get("collapseseries") == "1" && lib.MediaType() == LibraryMediaType
 	filter := ParseFilter(q.Get("filter"))
 	a, _ := absAuthFrom(r)
-	query := ItemsQuery{Filter: filter, Sort: q.Get("sort"), Desc: q.Get("desc") == "1", UserID: a.UserID, ProfileID: a.ProfileID}
+	query := ItemsQuery{Filter: filter, Sort: q.Get("sort"), Desc: q.Get("desc") == "1", UserID: a.UserID, ProfileID: a.ProfileID, EbookOnly: lib.isEbook()}
 	inSeries := filter.Kind == FilterSeries && filter.Value != SentinelNoSeries
 	if filter.Kind == FilterSeries && collapse {
 		// A series filter never collapses. Inside a series ABS folds only the
@@ -341,9 +341,30 @@ func (h *Handler) handleItemCover(w http.ResponseWriter, r *http.Request) {
 	// bookshelf page.
 	target, err := h.deps.MediaStore.AudiobookPosterPath(r.Context(), contentID)
 	if err != nil || target == "" {
+		if r.Header.Get("Authorization") != "" || q.Get("token") != "" {
+			h.bearerAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				a, _ := absAuthFrom(r)
+				access, ok := h.requireAccess(w, r, a)
+				if !ok {
+					return
+				}
+				item, err := h.libraryItemByID(r.Context(), contentID, access)
+				if err != nil || item == nil || item.PosterPath == "" {
+					writeABSStatus(w, http.StatusNotFound)
+					return
+				}
+				w.Header().Set("Cache-Control", "private, no-store")
+				h.serveItemCover(w, r, item.PosterPath, size, format)
+			})).ServeHTTP(w, r)
+			return
+		}
 		writeABSStatus(w, http.StatusNotFound)
 		return
 	}
+	h.serveItemCover(w, r, target, size, format)
+}
+
+func (h *Handler) serveItemCover(w http.ResponseWriter, r *http.Request, target, size, format string) {
 	// Raw silo paths (e.g. "local/audiobooks/.../original.webp") resolve
 	// through the CoverResolver into a URL the client can fetch.
 	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
@@ -708,6 +729,15 @@ func siloItemToLibraryItem(item *models.MediaItem, lib AudiobookLibrary, _ strin
 	if item.AudiobookChapters != nil {
 		li.Media.NumChapters = len(item.AudiobookChapters)
 	}
+	switch item.Type {
+	case models.MediaTypeEbook:
+		li.Media.NumTracks, li.Media.NumAudioFiles, li.Media.NumChapters = 0, 0, 0
+		li.Media.Duration = 0
+		li.Media.EbookFormat = optString(stats.EbookFormat)
+	case models.MediaTypePodcast:
+		li.MediaType = models.MediaTypePodcast
+		li.Media.podcast = newPodcastMedia(li, stats)
+	}
 	setItemRoot(&li, lib, stats.RootPath, stats.RootIsFile)
 	return li
 }
@@ -726,8 +756,9 @@ func adminChapters(item *models.MediaItem) []ChapterABS {
 }
 
 // setItemRoot fills the item's ino, folder, and paths from its root (its
-// folder, or its file for a loose single-file book).
-func setItemRoot(li *LibraryItem, lib AudiobookLibrary, root string, isFile bool) {
+// folder, or its file for a loose single-file book). It returns the root for
+// file paths within this item.
+func setItemRoot(li *LibraryItem, lib AudiobookLibrary, root string, isFile bool) string {
 	li.IsFile = isFile
 	li.FolderID = VirtualFolderID
 	if len(lib.Folders) > 0 {
@@ -735,15 +766,25 @@ func setItemRoot(li *LibraryItem, lib AudiobookLibrary, root string, isFile bool
 	}
 	if root == "" {
 		li.Ino = inoForPath(li.ID)
-		return
+		return ""
 	}
 	li.Ino = inoForPath(root)
+	if lib.isEbook() && isFile {
+		itemPath := ebookItemPath(lib, root)
+		li.IsFile = itemPath == root && li.NumFiles == 1
+		if !li.IsFile {
+			// Several ebooks can share a directory. Give each item its own folder ino.
+			li.Ino = inoForPath(li.ID)
+		}
+		root = itemPath
+	}
 	li.Path = filepath.ToSlash(root)
 	rel, folder, ok := libraryRelPath(lib, root)
 	li.RelPath = rel
 	if ok {
 		li.FolderID = strconv.FormatInt(folder.ID, 10)
 	}
+	return root
 }
 
 // itemCoverPath is ABS media.coverPath: null when the book has no cover, so
@@ -907,9 +948,22 @@ func buildLibraryItemDetail(item *models.MediaItem, files []*models.MediaFile, l
 	if root == "" && item.AudiobookFiles != nil {
 		root = item.AudiobookFiles.RootPath
 	}
-	isFile := len(files) == 1 && files[0] != nil && files[0].FilePath == root
+	isFile := len(files) > 0 && files[0] != nil && files[0].FilePath == root
+	if item.Type == models.MediaTypeEbook {
+		li.NumFiles = len(files)
+	} else {
+		isFile = isFile && len(files) == 1
+	}
 	if root != "" {
-		setItemRoot(&li, lib, root, isFile)
+		root = setItemRoot(&li, lib, root, isFile)
+	}
+	if item.Type == models.MediaTypeEbook {
+		setEbookFiles(&li, root, files)
+		return li
+	}
+	if item.Type == models.MediaTypePodcast {
+		setPodcastEpisodes(&li, root, files)
+		return li
 	}
 
 	pathTitle, pathYear := bookPathTitleYear(li.RelPath, isFile)

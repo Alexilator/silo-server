@@ -61,8 +61,7 @@ type LibraryStats struct {
 	NumAudioTracks   int               `json:"numAudioTracks"`
 }
 
-// LibraryTotals is ABS getBookLibraryStats: the stats object GET
-// /api/libraries attaches to each book library with include=stats.
+// LibraryTotals is the stats object GET /api/libraries attaches to each library with include=stats.
 type LibraryTotals struct {
 	TotalSize     int64   `json:"totalSize"`
 	TotalDuration float64 `json:"totalDuration"`
@@ -140,6 +139,9 @@ func (h *Handler) libraryFilterData(r *http.Request, lib AudiobookLibrary, acces
 	if err != nil {
 		return FilterData{}, err
 	}
+	if lib.MediaType() == models.MediaTypePodcast {
+		fd.PodcastCount, fd.BookCount = fd.BookCount, 0
+	}
 	byName := func(a, b NamedID) int {
 		if c := naturalCompare(a.Name, b.Name); c != 0 {
 			return c
@@ -199,9 +201,16 @@ func (h *Handler) handleLibraryStats(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	stats, err := h.deps.MediaStore.LibraryStats(r.Context(), lib.ID, access)
+	stats, err := h.deps.MediaStore.LibraryStats(r.Context(), lib, access)
 	if err != nil {
 		absError(w, r, http.StatusInternalServerError, "library stats", err)
+		return
+	}
+	if lib.MediaType() == models.MediaTypePodcast {
+		out := toWireMap(stats)
+		delete(out, "authorsWithCount")
+		delete(out, "totalAuthors")
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 	writeJSON(w, http.StatusOK, stats)
@@ -242,13 +251,43 @@ func (h *Handler) handlePersonalized(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	store := h.deps.MediaStore
 	b := &shelfBuilder{r: r, lib: lib, baseURL: h.absBaseURL(r), shelves: []homeShelf{}}
-
+	if lib.MediaType() == models.MediaTypePodcast {
+		addEpisodes := func(id, label string, filter Filter) {
+			rows, total, err := h.podcastEpisodePage(ctx, lib, access, PodcastEpisodeQuery{
+				UserID: a.UserID, ProfileID: a.ProfileID, Filter: filter, Limit: limit,
+			})
+			if b.ok(id, len(rows), err) {
+				entities := make([]map[string]any, 0, len(rows))
+				for _, it := range rows {
+					show := listedItem(it.show, lib, b.baseURL, false)
+					// ABS loads the selected episode separately from its show's episode list.
+					show.Media.podcast.count, show.Media.podcast.size = 0, 0
+					wire := toWireMap(show)
+					wire["recentEpisode"] = it.episode.podcastEpisodeBase
+					entities = append(entities, wire)
+				}
+				b.add(id, label, "episode", entities, total)
+			}
+		}
+		addEpisodes("continue-listening", "Continue Listening", Filter{Kind: FilterProgress, Value: ProgressInProgress})
+		addEpisodes("newest-episodes", "Newest Episodes", Filter{Kind: FilterRecent})
+		recent := ItemsQuery{Filter: Filter{Kind: FilterRecent}, Sort: SortAddedAt, Desc: true}
+		items, total, err := store.ListAudiobooks(ctx, lib.ID, limit, 0, access, recent)
+		b.addBooks("recently-added", "Recently Added", items, total, err)
+		addEpisodes("listen-again", "Listen Again", Filter{Kind: FilterProgress, Value: ProgressFinished})
+		writeJSON(w, http.StatusOK, b.shelves)
+		return
+	}
 	inProgress := ItemsQuery{
 		Filter: Filter{Kind: FilterProgress, Value: ProgressInProgress}, Sort: SortProgress, Desc: true,
-		UserID: a.UserID, ProfileID: a.ProfileID, SkipHiddenProgress: true,
+		UserID: a.UserID, ProfileID: a.ProfileID, SkipHiddenProgress: true, EbookOnly: lib.isEbook(),
 	}
 	items, total, err := store.ListAudiobooks(ctx, lib.ID, limit, 0, access, inProgress)
-	b.addBooks("continue-listening", "Continue Listening", items, total, err)
+	if lib.isEbook() {
+		b.addBooks("continue-reading", "Continue Reading", items, total, err)
+	} else {
+		b.addBooks("continue-listening", "Continue Listening", items, total, err)
+	}
 
 	entries, total, err := store.ListContinueSeriesShelf(ctx, lib.ID, a.UserID, a.ProfileID, limit, access)
 	b.addContinueSeries(entries, total, err)
@@ -265,10 +304,14 @@ func (h *Handler) handlePersonalized(w http.ResponseWriter, r *http.Request) {
 
 	finished := ItemsQuery{
 		Filter: Filter{Kind: FilterProgress, Value: ProgressFinished}, Sort: SortProgress, Desc: true,
-		UserID: a.UserID, ProfileID: a.ProfileID,
+		UserID: a.UserID, ProfileID: a.ProfileID, EbookOnly: lib.isEbook(),
 	}
 	items, total, err = store.ListAudiobooks(ctx, lib.ID, limit, 0, access, finished)
-	b.addBooks("listen-again", "Listen Again", items, total, err)
+	if lib.isEbook() {
+		b.addBooks("read-again", "Read Again", items, total, err)
+	} else {
+		b.addBooks("listen-again", "Listen Again", items, total, err)
+	}
 
 	authors, total, err := store.ListNewestAuthorsShelf(ctx, lib.ID, limit, access)
 	b.addNewestAuthors(authors, total, err)
@@ -318,9 +361,14 @@ func (b *shelfBuilder) addBooks(id, label string, items []*models.MediaItem, tot
 	}
 	out := make([]MinifiedLibraryItem, 0, len(items))
 	for _, it := range items {
-		out = append(out, listedItem(it, b.lib, b.baseURL, false))
+		listed := listedItem(it, b.lib, b.baseURL, false)
+		if p := listed.Media.podcast; p != nil {
+			// Recently Added includes the show's size but does not load its episodes.
+			p.count = 0
+		}
+		out = append(out, listed)
 	}
-	b.add(id, label, LibraryMediaType, out, total)
+	b.add(id, label, b.lib.MediaType(), out, total)
 }
 
 // addContinueSeries lists each series' next book. ABS drops the book's own

@@ -5,7 +5,7 @@
 FROM node:24-slim AS jellyfin_web_node
 
 # Stage 1: Build frontend
-FROM node:24-slim AS frontend
+FROM --platform=$BUILDPLATFORM node:24-slim AS frontend
 RUN corepack enable && corepack prepare pnpm@10.32.1 --activate
 WORKDIR /app/web
 COPY web/package.json web/pnpm-lock.yaml ./
@@ -18,7 +18,7 @@ COPY web/ .
 COPY contracts/api/v2/fixtures/ /app/contracts/api/v2/fixtures/
 # Web tests also import the shared design schema vectors under docs/.
 COPY docs/design/schemas/ /app/docs/design/schemas/
-RUN pnpm run build
+RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm run build
 
 # Allow CI to inject prebuilt frontend assets via a named `frontend_dist`
 # context while local builds keep using the in-Docker frontend stage.

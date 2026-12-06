@@ -63,7 +63,8 @@ func checkABSLibraryAggregates(t *testing.T, f absItemsFixture) {
 		t.Errorf("narrators = %+v (err %v), want the one narrator of one book", narrators, err)
 	}
 
-	st, err := store.LibraryStats(ctx, lib, all)
+	library := abs.AudiobookLibrary{ID: lib, Type: "audiobooks"}
+	st, err := store.LibraryStats(ctx, library, all)
 	if err != nil {
 		t.Fatalf("LibraryStats: %v", err)
 	}
@@ -88,7 +89,7 @@ func checkABSLibraryAggregates(t *testing.T, f absItemsFixture) {
 	if !reflect.DeepEqual(st, wantStats) {
 		t.Errorf("stats = %+v, want %+v", st, wantStats)
 	}
-	totals, err := store.LibraryTotals(ctx, lib, all)
+	totals, err := store.LibraryTotals(ctx, library, all)
 	if want := (abs.LibraryTotals{TotalSize: 800, TotalDuration: 150, NumAudioFiles: 3, TotalItems: 4}); err != nil || totals != want {
 		t.Errorf("LibraryTotals = %+v (err %v), want %+v", totals, err, want)
 	}

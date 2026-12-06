@@ -424,6 +424,7 @@ func (h *Handler) handleHLSFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	files, err := h.deps.MediaStore.GetMediaFiles(ctx, sess.ContentID, access)
+	files = episodeFiles(files, sess.EpisodeID)
 	if err != nil || len(files) == 0 {
 		notFound()
 		return

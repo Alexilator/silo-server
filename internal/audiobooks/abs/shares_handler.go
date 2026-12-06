@@ -619,7 +619,7 @@ func (h *Handler) handlePublicShareDownload(w http.ResponseWriter, r *http.Reque
 	owner := ctxAuth{UserID: req.share.UserID, ProfileID: req.share.ProfileID}
 	root := itemRootPath(book.files)
 	if len(book.files) == 1 && book.files[0].FilePath == root {
-		h.serveFileDownload(w, r, owner, book.files[0].ID, req.access)
+		h.serveFileDownload(w, r, owner, book.files[0], req.access)
 		return
 	}
 	listing, err := listBookFolder(root, book.files)

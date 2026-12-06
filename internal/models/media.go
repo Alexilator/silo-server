@@ -7,8 +7,9 @@ import (
 )
 
 const (
+	MediaTypeEbook         = "ebook"
+	MediaTypePodcast       = "podcast"
 	mediaBaseTypeAudiobook = "audiobook"
-	mediaBaseTypePodcast   = "podcast"
 	mediaCodecMJPEG        = "mjpeg"
 	mediaCodecH264         = "h264"
 )
@@ -55,11 +56,12 @@ type MediaFolder struct {
 // MediaFile represents a row in the media_files table.
 type MediaFile struct {
 	ID                           int
-	ContentID                    string // Sonyflake ID (nullable until matched)
-	EpisodeID                    string // FK to episodes.content_id (nullable)
-	ExtraID                      string // FK to media_extras.content_id (nullable); set only for local extras files, which keep ContentID/EpisodeID empty
-	SeasonNumber                 int    // parsed from filename (nullable)
-	EpisodeNumber                int    // parsed from filename (nullable)
+	ContentID                    string   // Sonyflake ID (nullable until matched)
+	EpisodeID                    string   // FK to episodes.content_id (nullable)
+	PodcastEpisode               *Episode `json:"-"` // catalog metadata for a local podcast file on the ABS listener
+	ExtraID                      string   // FK to media_extras.content_id (nullable); set only for local extras files, which keep ContentID/EpisodeID empty
+	SeasonNumber                 int      // parsed from filename (nullable)
+	EpisodeNumber                int      // parsed from filename (nullable)
 	MediaFolderID                int
 	CanonicalRootPath            string
 	ObservedRootPath             string
@@ -282,7 +284,7 @@ func IsImageVideoCodec(codec string) bool {
 
 // IsAudioBaseType reports whether baseType names a known audio media kind.
 func IsAudioBaseType(baseType string) bool {
-	return baseType == mediaBaseTypeAudiobook || baseType == mediaBaseTypePodcast
+	return baseType == mediaBaseTypeAudiobook || baseType == MediaTypePodcast
 }
 
 // HasLegacyAttachedPictureVideo reports the stale shape in which every video
@@ -304,7 +306,7 @@ func (f AudioOnlyProbeFacts) HasLegacyAttachedPictureVideo() bool {
 // IsAudioOnly reports whether these facts contain positive evidence for known
 // audio media with no playable video stream.
 func (f AudioOnlyProbeFacts) IsAudioOnly() bool {
-	knownAudioType := f.BaseType == mediaBaseTypeAudiobook || f.BaseType == mediaBaseTypePodcast
+	knownAudioType := IsAudioBaseType(f.BaseType)
 	hasAudio := f.HasAudioTracks || strings.TrimSpace(f.CodecAudio) != ""
 	return (knownAudioType && hasAudio && !f.HasVideoTracks && strings.TrimSpace(f.CodecVideo) == "") || f.HasLegacyAttachedPictureVideo()
 }

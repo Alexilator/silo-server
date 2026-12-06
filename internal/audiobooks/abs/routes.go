@@ -200,7 +200,7 @@ func (h *Handler) mountAccountAdminRoutes(r chi.Router, prefix string) {
 // book download under prefix.
 func (h *Handler) mountPlaybackRoutes(r chi.Router, prefix string) {
 	r.Post(prefix+"/items/{libraryItemId}/play", h.handlePlayStart)
-	r.Post(prefix+"/items/{libraryItemId}/play/{episodeId}", h.handlePlayEpisode)
+	r.Post(prefix+"/items/{libraryItemId}/play/{episodeId}", h.handlePlayStart)
 	// One audio file; Content-Disposition is set on /download. HEAD answers
 	// as GET without the body, as Express does for ABS.
 	for _, path := range []string{prefix + "/items/{libraryItemId}/file/{ino}", prefix + "/items/{libraryItemId}/file/{ino}/download"} {
@@ -225,8 +225,8 @@ func (h *Handler) mountProgressRoutes(r chi.Router, prefix string) {
 	r.Delete(prefix+"/me/progress/{libraryItemId}", h.handleDeleteItemProgress)
 	r.Patch(prefix+"/me/progress/batch/update", h.handleBatchUpdateProgress)
 	// Podcast episode progress: a book has no episodes, so both answer 404.
-	r.Get(prefix+"/me/progress/{libraryItemId}/{episodeId}", h.handleGetEpisodeProgress)
-	r.Patch(prefix+"/me/progress/{libraryItemId}/{episodeId}", h.handleSetEpisodeProgress)
+	r.Get(prefix+"/me/progress/{libraryItemId}/{episodeId}", h.handleGetItemProgress)
+	r.Patch(prefix+"/me/progress/{libraryItemId}/{episodeId}", h.handleSetItemProgress)
 	r.Get(prefix+"/me/progress/{itemId}/remove-from-continue-listening", h.handleRemoveFromContinueListening)
 	r.Get(prefix+"/me/progress/{itemId}/readd-to-continue-listening", h.handleReaddToContinueListening)
 	r.Get(prefix+"/me/series/{id}/remove-from-continue-listening", h.handleRemoveSeriesFromContinueListening)
@@ -323,7 +323,10 @@ func (h *Handler) mountUserRoutes(r chi.Router, prefix string) {
 	audited.Delete(prefix+"/custom-metadata-providers/{id}", h.handleDeleteCustomProvider)
 
 	// Ebooks and e-reader devices.
-	r.Get(prefix+"/items/{id}/ebook/{fileid}", observeABS(h.telemetry, http.MethodGet, prefix+"/items/{id}/ebook/{fileid}", h.handleEbookFile))
+	for _, path := range []string{prefix + "/items/{id}/ebook", prefix + "/items/{id}/ebook/{fileid}"} {
+		r.Get(path, observeABS(h.telemetry, http.MethodGet, path, h.handleEbookFile))
+		r.Head(path, observeABS(h.telemetry, http.MethodHead, path, h.handleEbookFile))
+	}
 	r.Patch(prefix+"/items/{id}/ebook/{fileid}/status", h.handleEbookStatus)
 	r.Get(prefix+"/me/ereader-devices", h.handleListEreaderDevices)
 	r.Post(prefix+"/me/ereader-devices", h.handleUpdateEreaderDevices)
@@ -335,7 +338,7 @@ func (h *Handler) mountUserRoutes(r chi.Router, prefix string) {
 	r.Post(prefix+"/podcasts/feed", h.handlePodcastFeed)
 	r.Post(prefix+"/podcasts/opml/parse", h.handleParseOPML)
 	r.Post(prefix+"/podcasts/opml/create", h.handleCreatePodcastsFromOPML)
-	for _, sub := range []string{"checknew", "downloads", "clear-queue", "search-episode"} {
+	for _, sub := range []string{"checknew", podcastDownloads, "clear-queue", "search-episode"} {
 		r.Get(prefix+"/podcasts/{id}/"+sub, h.handlePodcastItemRoute)
 	}
 	r.Post(prefix+"/podcasts/{id}/download-episodes", h.handlePodcastItemRoute)

@@ -87,6 +87,47 @@ func TestABSPlayAnswersAnHLSSession(t *testing.T) {
 	}
 }
 
+func TestPodcastHLSReloadKeepsSelectedEpisode(t *testing.T) {
+	fx := newHLSFixture(t, nil, 90, 12)
+	store := fx.h.deps.MediaStore.(*hlsMediaStore)
+	store.item = &models.MediaItem{ContentID: "show", Type: "podcast", Title: "Field Notes"}
+	store.contentID = store.item.ContentID
+	for i, title := range []string{"Arrival", "Departure"} {
+		f := store.files[i]
+		f.ContentID, f.EpisodeID = store.contentID, title
+		f.PodcastEpisode = &models.Episode{ContentID: title, SeriesID: store.contentID, Title: title}
+	}
+	rec := dispatchABSWithParams(http.MethodPost, "/api/items/show/play/Departure",
+		map[string]string{"libraryItemId": "show", "episodeId": "Departure"}, []byte(`{"forceTranscode":true}`), "7", "p-1", fx.h.handlePlayStart)
+	var play struct {
+		ID          string
+		PlayMethod  int
+		AudioTracks []hlsAudioTrack
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &play); err != nil || rec.Code != http.StatusOK || play.PlayMethod != PlayMethodTranscode ||
+		len(play.AudioTracks) != 1 || play.AudioTracks[0].Duration != 12 || play.AudioTracks[0].Title != "Departure" {
+		t.Fatalf("episode transcode: %d %s", rec.Code, rec.Body)
+	}
+	fx.h.hls.end(play.ID)
+	url := play.AudioTracks[0].ContentURL
+	if status, _, body := fx.get(t, url); status != http.StatusOK || body != string(hlsPlaylist(12)) {
+		t.Fatalf("reloaded playlist: %d %s", status, body)
+	}
+	starts := fx.startedOpts()
+	if len(starts) != 2 {
+		t.Fatalf("got %d transcode starts, want initial play and reload", len(starts))
+	}
+	for _, start := range starts {
+		if len(start.AudiobookFiles) != 1 || start.AudiobookFiles[0].MediaFileID != store.files[1].ID {
+			t.Fatalf("transcode opened the wrong files: %+v", start.AudiobookFiles)
+		}
+	}
+	store.files = store.files[:1]
+	if status, _, _ := fx.get(t, url); status != http.StatusNotFound {
+		t.Fatalf("playlist after removing Departure: got %d, want 404", status)
+	}
+}
+
 // The /hls routes take no token, as on Audiobookshelf: the id of a
 // transcoded session that is still open opens its playlist and segments, and
 // nothing else does.

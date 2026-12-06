@@ -12,16 +12,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/net/html"
+
+	"github.com/Silo-Server/silo-server/internal/models"
 )
 
-// Podcast routes answer what Audiobookshelf answers on a server whose
-// libraries hold books only, which every Silo library does: the
-// administrator checks and body validation run as in PodcastController, a
-// book where a podcast is expected is its 500 (PodcastController.middleware)
-// or 400 (episode playback), and nothing reaches a podcast feed. Creating a
-// podcast would create a folder in a library, which Silo never does
-// (docs/non-goals.md), so a request that passes every check is refused with
-// 403.
+// Podcast libraries expose scanned episodes. Creating a subscription or
+// downloading episodes into a media folder would write to the user's library.
 
 // validABSURL reports whether raw is a URL as JavaScript's URL constructor
 // accepts it (Audiobookshelf's validateUrl): absolute, and with a host for
@@ -241,22 +237,9 @@ func (h *Handler) handleCreatePodcastsFromOPML(w http.ResponseWriter, r *http.Re
 	writeABSStatus(w, http.StatusForbidden)
 }
 
-// handlePodcastItemRoute serves every /api/podcasts/{id}/... route
-// (PodcastController.middleware): 404 for an item the caller cannot see,
-// 500 for a book, since none of them is a podcast.
+// handlePodcastItemRoute matches PodcastController's read routes. The
+// server-side feed queue is distinct from downloading existing media to a phone.
 func (h *Handler) handlePodcastItemRoute(w http.ResponseWriter, r *http.Request) {
-	h.bookInsteadOf(w, r, "id", http.StatusInternalServerError)
-}
-
-// handlePlayEpisode — POST /api/items/{libraryItemId}/play/{episodeId}:
-// 400 for a book (LibraryItemController.startEpisodePlaybackSession).
-func (h *Handler) handlePlayEpisode(w http.ResponseWriter, r *http.Request) {
-	h.bookInsteadOf(w, r, "libraryItemId", http.StatusBadRequest)
-}
-
-// bookInsteadOf answers a podcast-only route on the item named by param:
-// 404 "Not Found" when the caller cannot see it, else status.
-func (h *Handler) bookInsteadOf(w http.ResponseWriter, r *http.Request, param string, status int) {
 	a, ok := absAuthFrom(r)
 	if !ok || a.UserID == "" {
 		writeABSStatus(w, http.StatusUnauthorized)
@@ -266,7 +249,7 @@ func (h *Handler) bookInsteadOf(w http.ResponseWriter, r *http.Request, param st
 	if !ok {
 		return
 	}
-	item, err := h.deps.MediaStore.GetAudiobookByID(r.Context(), chi.URLParam(r, param), access)
+	item, err := h.libraryItemByID(r.Context(), chi.URLParam(r, "id"), access)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "abs podcast route: item lookup failed", "component", "audiobooks", "err", err)
 		writeABSStatus(w, http.StatusInternalServerError)
@@ -276,7 +259,40 @@ func (h *Handler) bookInsteadOf(w http.ResponseWriter, r *http.Request, param st
 		writeABSStatus(w, http.StatusNotFound)
 		return
 	}
-	writeABSStatus(w, status)
+	if item.Type != models.MediaTypePodcast {
+		writeABSStatus(w, http.StatusInternalServerError)
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeABSStatus(w, http.StatusForbidden)
+		return
+	}
+	if id := chi.URLParam(r, "episodeId"); id != "" {
+		files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), item.ContentID, access)
+		if err != nil {
+			absError(w, r, http.StatusInternalServerError, "load episode", err)
+			return
+		}
+		selected := episodeFiles(files, id)
+		if len(selected) == 0 {
+			writeABSStatus(w, http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, episodeFromFile(item.ContentID, itemRootPath(files), selected[0]).podcastEpisodeBase)
+		return
+	}
+	switch path.Base(r.URL.Path) {
+	case podcastDownloads:
+		writeJSON(w, http.StatusOK, map[string]any{podcastDownloads: []any{}})
+	case "search-episode":
+		writeABSText(w, http.StatusBadRequest, "Podcast does not have an RSS feed URL")
+	case "checknew":
+		if h.requireABSWrite(w, r, a) {
+			writeABSText(w, http.StatusBadRequest, "Podcast has no rss feed url")
+		}
+	default:
+		writeABSStatus(w, http.StatusForbidden)
+	}
 }
 
 // handleSearchPodcast — GET /api/search/podcast. Silo queries no podcast

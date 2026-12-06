@@ -312,7 +312,7 @@ func (h *Handler) SocketPayload(ctx context.Context, p SocketPrincipal, m Socket
 	case socketUserUpdated:
 		// A change made outside the ABS API names the book it touched; it
 		// concerns ABS clients only when that is a book this user sees.
-		if len(m.ContentIDs) > 0 && !h.anyVisibleAudiobook(ctx, p.access, m.ContentIDs) {
+		if len(m.ContentIDs) > 0 && !h.anyVisibleLibraryItem(ctx, p.access, m.ContentIDs) {
 			return nil, false
 		}
 		return h.userObject(ctx, a, p.Username, h.resolveUserScope(ctx, a)), true
@@ -378,8 +378,8 @@ func (h *Handler) filterCollectionSocketPayload(ctx context.Context, access cata
 	return json.RawMessage(out), true
 }
 
-func (h *Handler) anyVisibleAudiobook(ctx context.Context, access catalog.AccessFilter, contentIDs []string) bool {
-	items, err := h.deps.MediaStore.GetAudiobooksByIDs(ctx, contentIDs, access)
+func (h *Handler) anyVisibleLibraryItem(ctx context.Context, access catalog.AccessFilter, contentIDs []string) bool {
+	items, err := h.libraryItemsByIDs(ctx, contentIDs, access)
 	if err != nil {
 		slog.WarnContext(ctx, "abs socket: item lookup failed", "component", "audiobooks", "err", err)
 		return false
@@ -390,7 +390,7 @@ func (h *Handler) anyVisibleAudiobook(ctx context.Context, access catalog.Access
 // socketLibraryItem is LibraryItem.toOldJSONExpanded, the item SocketAuthority
 // libraryItemEmitter sends, when the user may see the book.
 func (h *Handler) socketLibraryItem(ctx context.Context, access catalog.AccessFilter, contentID string) (LibraryItem, bool) {
-	item, err := h.deps.MediaStore.GetAudiobookByID(ctx, contentID, access)
+	item, err := h.libraryItemByID(ctx, contentID, access)
 	if err != nil || item == nil {
 		return LibraryItem{}, false
 	}
@@ -422,18 +422,20 @@ func (h *Handler) socketItemsAdded(ctx context.Context, p SocketPrincipal, m Soc
 		return nil
 	}
 	added := make([]*models.MediaItem, 0, len(items))
-	ids := make([]string, 0, len(items))
 	for _, item := range items {
 		if item.AddedAt == nil || item.AddedAt.Before(*m.Since) {
 			break
 		}
 		added = append(added, item)
-		ids = append(ids, item.ContentID)
 	}
 	if len(added) == 0 {
 		return []LibraryItem{}
 	}
-	filesByID, err := h.deps.MediaStore.GetMediaFilesForAudiobooks(ctx, ids, p.access)
+	access := p.access
+	if added[0].Type == models.MediaTypeEbook || added[0].Type == models.MediaTypePodcast {
+		access = accessInLibrary(access, libraryID)
+	}
+	filesByID, err := h.libraryItemFiles(ctx, added, access)
 	if err != nil {
 		slog.WarnContext(ctx, "abs socket: added item files unavailable", "component", "audiobooks", "library_id", libraryID, "err", err)
 		return nil
@@ -546,7 +548,7 @@ func (h *Handler) emitSessionClosed(r *http.Request, a ctxAuth, sess ABSPlayback
 	defer cancel()
 	book := item
 	if book == nil {
-		book, _ = h.visibleAudiobook(enrichCtx, a, sess.ContentID)
+		book, _ = h.visibleSessionItem(enrichCtx, a, sess)
 	}
 	var payload playbackSessionForClientJSON
 	if book != nil {

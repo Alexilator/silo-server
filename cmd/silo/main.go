@@ -4135,10 +4135,17 @@ func main() {
 			absDetailSvc.SetImageResolver(deps.ImageResolver)
 		}
 		absScopeResolver := newViewerResolver(absUserRepo, nil)
+		// Audiobookshelf advertises the original ebook format, including on
+		// downloads. The native reader's optional conversion is not used here.
+		absReader := handlers.NewEbookReaderHandler(&handlers.MediaFileAuthorizer{
+			FileResolver: deps.FileRepo, ItemAccess: absItemRepo,
+		})
+		absReader.ProgressStore = handlers.NewPGEbookReaderProgressStore(deps.DB)
 		absHDeps := audiobooks.ABSHandlerDeps{
 			Pool:         deps.DB,
 			Items:        absItemRepo,
 			Files:        deps.FileRepo,
+			EbookReader:  absReader,
 			Settings:     settingsRepo,
 			DemoSettings: deps.DemoMode,
 			Auth: &audiobooks.SiloCredValidator{

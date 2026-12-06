@@ -82,6 +82,10 @@ func (h *Handler) handleFileStream(w http.ResponseWriter, r *http.Request) {
 
 	fileIdx := audioFileIndexForIno(contentID, files, inoStr)
 	if fileIdx < 0 {
+		if files[0].BaseType == models.MediaTypePodcast || files[0].EbookFormat() != "" {
+			writeABSStatus(w, http.StatusNotFound)
+			return
+		}
 		// Not an audio part: one of the book folder's other files (its cover
 		// image, an ebook, a metadata file), which ABS serves the same way.
 		h.serveItemFolderFile(w, r, a, files, inoStr)
@@ -91,7 +95,11 @@ func (h *Handler) handleFileStream(w http.ResponseWriter, r *http.Request) {
 
 	mediaFile := files[fileIdx]
 	if strings.HasSuffix(r.URL.Path, "/download") {
-		h.serveFileDownload(w, r, a, mediaFile.ID, access)
+		h.serveFileDownload(w, r, a, mediaFile, access)
+		return
+	}
+	if mediaFile.EbookFormat() != "" {
+		h.serveReaderFile(w, r, a, access, contentID, mediaFile.ID)
 		return
 	}
 	// §4.2b: a bare file stream has a user but no stable playback session, so it
@@ -196,8 +204,8 @@ func isActiveWebContentType(ct string) bool {
 // serveFileDownload serves the /download variant through Silo's native direct
 // download, as jellycompat's /Items/{id}/Download does, so it follows the same
 // rules (see Downloads) and answers 403 when they refuse. The direct download
-// sets Content-Disposition: attachment and an audio Content-Type.
-func (h *Handler) serveFileDownload(w http.ResponseWriter, r *http.Request, a ctxAuth, fileID int, access catalog.AccessFilter) {
+// sets Content-Disposition: attachment and serves the original media type.
+func (h *Handler) serveFileDownload(w http.ResponseWriter, r *http.Request, a ctxAuth, file *models.MediaFile, access catalog.AccessFilter) {
 	userID, err := strconv.Atoi(a.UserID)
 	if h.downloads == nil || err != nil {
 		writeABSStatus(w, http.StatusForbidden)
@@ -207,6 +215,9 @@ func (h *Handler) serveFileDownload(w http.ResponseWriter, r *http.Request, a ct
 		// §4.2b: a download has a user but no stable playback session, so it
 		// is a Transfer.
 		attachABSTransfer(r.Context(), a.UserID, a.ProfileID, target.MediaFileID)
+		if mimeType := models.EbookMIMEType(file.EbookFormat()); mimeType != "" {
+			w.Header().Set("Content-Type", mimeType)
+		}
 	})
 	// Keep the validator this route sent before it applied the download
 	// rules, so a client resuming with If-Range still matches.
@@ -215,7 +226,7 @@ func (h *Handler) serveFileDownload(w http.ResponseWriter, r *http.Request, a ct
 	// JSON already shows every caller its file names, and a title-based name
 	// would save every track of a multi-file book under the same name.
 	ctx = downloads.WithFileNamesVisible(ctx)
-	err = h.downloads.ServeDirect(ctx, httpstream.NewRollingDeadlineWriter(w), r, userID, fileID, "", access)
+	err = h.downloads.ServeDirect(ctx, httpstream.NewRollingDeadlineWriter(w), r, userID, file.ID, "", access)
 	switch {
 	case err == nil, errors.Is(err, downloads.ErrResponseCommitted):
 		// Served, or failed after the body started: an error body now would
@@ -329,6 +340,7 @@ func (h *Handler) handlePublicTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	files, err := h.deps.MediaStore.GetMediaFiles(r.Context(), sess.ContentID, access)
+	files = episodeFiles(files, sess.EpisodeID)
 	if err != nil || len(files) == 0 {
 		writeABSStatus(w, http.StatusNotFound)
 		return

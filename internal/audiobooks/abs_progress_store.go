@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/userstore/pgstore"
 )
 
@@ -34,7 +36,8 @@ var (
 // progressSelect reads one progress row as scanProgress expects it.
 const progressSelect = `
 		SELECT media_item_id, position_seconds, duration_seconds, completed,
-		       updated_at, COALESCE(hide_from_continue, FALSE)
+		       updated_at, COALESCE(hide_from_continue, FALSE),
+		       COALESCE((SELECT e.series_id FROM episodes e WHERE e.content_id = media_item_id), '')
 		FROM user_watch_progress
 		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3`
 
@@ -42,7 +45,7 @@ const progressSelect = `
 // The caller sets UserID and ProfileID.
 func scanProgress(row pgx.Row) (*abs.ProgressRow, error) {
 	var p abs.ProgressRow
-	err := row.Scan(&p.ContentID, &p.CurrentSeconds, &p.DurationSeconds, &p.IsFinished, &p.UpdatedAt, &p.HideFromContinue)
+	err := row.Scan(&p.ContentID, &p.CurrentSeconds, &p.DurationSeconds, &p.IsFinished, &p.UpdatedAt, &p.HideFromContinue, &p.LibraryItemID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -51,6 +54,57 @@ func scanProgress(row pgx.Row) (*abs.ProgressRow, error) {
 	}
 	p.ProgressPct = progressFraction(p.CurrentSeconds, p.DurationSeconds, p.IsFinished)
 	return &p, nil
+}
+
+// ListLibraryProgress applies the profile and file checks before the limit:
+// inaccessible shows and ebook versions cannot displace visible positions.
+func (s *ABSProgressStore) ListLibraryProgress(ctx context.Context, userID, profileID string, limit int, inProgressOnly bool, access catalog.AccessFilter) ([]abs.ProgressRow, error) {
+	uid, err := strconv.Atoi(userID)
+	if err != nil {
+		return nil, err
+	}
+	args := []any{uid, profileID, limit, models.EbookFinishedProgressThreshold}
+	next := len(args) + 1
+	var allowed []string
+	appendAudiobookAccessConditions("mi", access, &allowed, &args, &next)
+	if inProgressOnly {
+		allowed = append(allowed, `NOT p.finished AND (p.seconds > 0 OR p.fraction > 0)`)
+	}
+	fileConditions, args := catalog.MediaFileAccessSQL("f", access, args)
+	fileConditions = append(fileConditions, `f.content_id = mi.content_id AND f.missing_since IS NULL
+		AND f.base_type = mi.type AND folder.enabled AND lower(btrim(folder.type)) IN (mi.type, mi.type || 's')`)
+	rows, err := s.Pool.Query(ctx, `
+		WITH positions AS (
+			SELECT wp.media_item_id AS id, COALESCE(e.series_id, wp.media_item_id) AS parent,
+			       CASE WHEN e.content_id IS NULL THEN 'audiobook' ELSE 'podcast' END AS kind,
+			       wp.position_seconds AS seconds, wp.duration_seconds AS duration, wp.completed AS finished,
+			       wp.updated_at, wp.hide_from_continue AS hidden, 0 AS file, '' AS location, 0::float8 AS fraction
+			FROM user_watch_progress wp LEFT JOIN episodes e ON e.content_id = wp.media_item_id
+			WHERE wp.user_id = $1 AND wp.profile_id = $2
+			UNION ALL
+			SELECT p.content_id, p.content_id, 'ebook', 0, 0, p.progress >= $4, p.updated_at,
+			       p.abs_hide_from_continue, p.file_id, p.location, p.progress
+			FROM ebook_reader_progress p WHERE p.user_id = $1 AND p.profile_id = $2
+		)
+		SELECT p.id, CASE WHEN p.kind = 'podcast' THEN p.parent ELSE '' END, p.seconds, p.duration,
+		       p.finished, p.updated_at, p.hidden, p.file, p.location, p.fraction
+		FROM positions p JOIN media_items mi ON mi.content_id = p.parent AND mi.type = p.kind
+		WHERE `+strings.Join(allowed, " AND ")+` AND (mi.type = 'audiobook' OR EXISTS (
+			SELECT 1 FROM media_files f JOIN media_folders folder ON folder.id = f.media_folder_id
+			WHERE `+strings.Join(fileConditions, " AND ")+` AND (f.id = p.file OR f.episode_id = p.id)))
+		ORDER BY p.updated_at DESC, p.id LIMIT $3`, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (abs.ProgressRow, error) {
+		p := abs.ProgressRow{UserID: userID, ProfileID: profileID}
+		err := r.Scan(&p.ContentID, &p.LibraryItemID, &p.CurrentSeconds, &p.DurationSeconds, &p.IsFinished,
+			&p.UpdatedAt, &p.HideFromContinue, &p.EbookFileID, &p.EbookLocation, &p.ProgressPct)
+		if p.EbookFileID == 0 {
+			p.ProgressPct = progressFraction(p.CurrentSeconds, p.DurationSeconds, p.IsFinished)
+		}
+		return p, err
+	})
 }
 
 // GetProgress returns the progress row for (userID, profileID, contentID).
@@ -311,8 +365,11 @@ func (s *ABSProgressStore) ResolveProgressID(ctx context.Context, userID, profil
 	rows, err := s.Pool.Query(ctx, `
 		SELECT wp.media_item_id
 		FROM user_watch_progress wp
-		JOIN media_items mi ON mi.content_id = wp.media_item_id
-		WHERE wp.user_id = $1 AND wp.profile_id = $2 AND mi.type = 'audiobook'`,
+		LEFT JOIN episodes e ON e.content_id = wp.media_item_id
+		JOIN media_items mi ON mi.content_id = COALESCE(e.series_id, wp.media_item_id)
+		WHERE wp.user_id = $1 AND wp.profile_id = $2 AND mi.type IN ('audiobook', 'podcast')
+		UNION ALL SELECT p.content_id FROM ebook_reader_progress p
+		WHERE p.user_id = $1 AND p.profile_id = $2`,
 		uid, profileID,
 	)
 	if err != nil {
@@ -356,9 +413,13 @@ func (s *ABSProgressStore) SetHideFromContinue(ctx context.Context, userID, prof
 		return fmt.Errorf("abs_progress_store: invalid user id %q: %w", userID, err)
 	}
 	if _, err := s.Pool.Exec(ctx, `
+		WITH ebook AS (
+			UPDATE ebook_reader_progress SET abs_hide_from_continue = $4
+			WHERE user_id = $1 AND profile_id = $2 AND content_id = $3 RETURNING content_id
+		)
 		UPDATE user_watch_progress
 		SET hide_from_continue = $4
-		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3`,
+		WHERE user_id = $1 AND profile_id = $2 AND media_item_id = $3 AND NOT EXISTS (SELECT 1 FROM ebook)`,
 		uid, profileID, contentID, hide,
 	); err != nil {
 		return fmt.Errorf("abs_progress_store: set hide_from_continue: %w", err)

@@ -33,12 +33,11 @@ import (
 // ---------------------------------------------------------------------------
 
 // AudiobookLibrary is the narrow library view the ABS handlers expose.
-// The production adapter (Stage 7) builds these from media_folders WHERE
-// type = 'audiobooks'.
+// The production adapter builds these from enabled audiobook, ebook and podcast folders.
 type AudiobookLibrary struct {
 	ID   int64
 	Name string
-	Type string // always "audiobooks" for this surface
+	Type string
 	// Folders are the library's folder paths, ABS's library folders.
 	Folders []AudiobookLibraryFolder
 	// DisplayOrder is the library's 1-based position in the caller's list.
@@ -80,7 +79,7 @@ type MediaStore interface {
 	// counts the folded entries.
 	ListAudiobooksCollapsed(ctx context.Context, libraryID int64, limit, offset int, access catalog.AccessFilter, q ItemsQuery) ([]CollapsedAudiobook, int, error)
 	GetMediaFiles(ctx context.Context, contentID string, access catalog.AccessFilter) ([]*models.MediaFile, error)
-	// ListAudiobookLibraries returns media_folder rows with type='audiobooks'.
+	// ListAudiobookLibraries returns the libraries visible on this listener.
 	ListAudiobookLibraries(ctx context.Context, access catalog.AccessFilter) ([]AudiobookLibrary, error)
 	// SearchAudiobooks returns up to limit books in the library whose title
 	// contains query, for the ABS /libraries/{id}/search endpoint. Like
@@ -88,6 +87,9 @@ type MediaStore interface {
 	// their own result lists). Hydrates People so the mapper has
 	// author/narrator names.
 	SearchAudiobooks(ctx context.Context, libraryID int64, query string, limit int, access catalog.AccessFilter) ([]*models.MediaItem, error)
+	SearchPodcasts(ctx context.Context, libraryID int64, query string, limit int, access catalog.AccessFilter) ([]*models.MediaItem, error)
+	// ListPodcastEpisodes returns one accessible file per local episode, in page order.
+	ListPodcastEpisodes(context.Context, int64, PodcastEpisodeQuery, catalog.AccessFilter) ([]*models.MediaFile, int, error)
 	// LibraryFilterData aggregates the library's filter menu values and
 	// counts (ABS libraryFilters.getFilterData), unsorted.
 	LibraryFilterData(ctx context.Context, libraryID int64, access catalog.AccessFilter) (FilterData, error)
@@ -96,10 +98,10 @@ type MediaStore interface {
 	ListLibraryNarrators(ctx context.Context, libraryID int64, access catalog.AccessFilter) ([]NarratorSummary, error)
 	// LibraryStats aggregates the ABS /libraries/{id}/stats totals and top
 	// lists.
-	LibraryStats(ctx context.Context, libraryID int64, access catalog.AccessFilter) (LibraryStats, error)
+	LibraryStats(ctx context.Context, lib AudiobookLibrary, access catalog.AccessFilter) (LibraryStats, error)
 	// LibraryTotals is the library list's include=stats object: the visible
 	// books' size, duration, audio file count and number.
-	LibraryTotals(ctx context.Context, libraryID int64, access catalog.AccessFilter) (LibraryTotals, error)
+	LibraryTotals(ctx context.Context, lib AudiobookLibrary, access catalog.AccessFilter) (LibraryTotals, error)
 	// ListContinueSeriesShelf returns, for up to limit series the profile has
 	// finished a book of, started none of and not finished, the next
 	// unfinished book, latest listened series first, and the number of such
@@ -140,7 +142,7 @@ type MediaStore interface {
 	// narrator names or genres of the library's visible books that contain
 	// term, with the number of such books. Genres come most-used first.
 	SearchLibraryNarrators(ctx context.Context, libraryID int64, term string, limit int, access catalog.AccessFilter) ([]NameCount, error)
-	SearchLibraryGenres(ctx context.Context, libraryID int64, term string, limit int, access catalog.AccessFilter) ([]NameCount, error)
+	SearchLibraryGenres(ctx context.Context, lib AudiobookLibrary, term string, limit int, access catalog.AccessFilter) ([]NameCount, error)
 	// GetAuthorByID returns the author with the given people.id plus
 	// their audiobooks the viewer may see, most recently added first.
 	// Returns ErrNotFound when the person authored no such audiobook.
@@ -495,6 +497,7 @@ type Dependencies struct {
 	// ProgressStore provides access to user_watch_progress for ABS
 	// progress endpoints. May be nil; handlers degrade gracefully.
 	ProgressStore ProgressStore
+	EbookReader   EbookReader
 	// PlaybackSessionStore persists abs_playback_sessions rows
 	// (migration 143) for /session/{sid}/sync and /session/{sid}/close.
 	// May be nil; handlers degrade gracefully.
@@ -624,6 +627,7 @@ func SkipMediaCompression(r *http.Request) bool {
 		absSegment       = "abs"
 		backupsSegment   = "backups"
 		downloadSegment  = "download"
+		ebookSegment     = "ebook"
 		fileSegment      = "file"
 		itemsSegment     = "items"
 		librariesSegment = "libraries"
@@ -637,17 +641,17 @@ func SkipMediaCompression(r *http.Request) bool {
 	}
 	p := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	switch {
-	case len(p) == 5 && p[0] == apiSegment && p[1] == itemsSegment && p[2] != "" && p[3] == fileSegment && p[4] != "":
+	case len(p) == 5 && p[0] == apiSegment && p[1] == itemsSegment && p[2] != "" && (p[3] == fileSegment || p[3] == ebookSegment) && p[4] != "":
 		return true
 	case len(p) == 6 && p[0] == apiSegment && p[1] == itemsSegment && p[2] != "" && p[3] == fileSegment && p[4] != "" && p[5] == downloadSegment:
 		return true
-	case len(p) == 6 && p[0] == absSegment && p[1] == apiSegment && p[2] == itemsSegment && p[3] != "" && p[4] == fileSegment && p[5] != "":
+	case len(p) == 6 && p[0] == absSegment && p[1] == apiSegment && p[2] == itemsSegment && p[3] != "" && (p[4] == fileSegment || p[4] == ebookSegment) && p[5] != "":
 		return true
 	case len(p) == 7 && p[0] == absSegment && p[1] == apiSegment && p[2] == itemsSegment && p[3] != "" && p[4] == fileSegment && p[5] != "" && p[6] == downloadSegment:
 		return true
-	case len(p) == 4 && p[0] == apiSegment && p[1] == itemsSegment && p[2] != "" && p[3] == downloadSegment:
+	case len(p) == 4 && p[0] == apiSegment && p[1] == itemsSegment && p[2] != "" && (p[3] == downloadSegment || p[3] == ebookSegment):
 		return true
-	case len(p) == 5 && p[0] == absSegment && p[1] == apiSegment && p[2] == itemsSegment && p[3] != "" && p[4] == downloadSegment:
+	case len(p) == 5 && p[0] == absSegment && p[1] == apiSegment && p[2] == itemsSegment && p[3] != "" && (p[4] == downloadSegment || p[4] == ebookSegment):
 		return true
 	case len(p) == 4 && p[0] == apiSegment && (p[1] == librariesSegment || p[1] == backupsSegment) && p[2] != "" && p[3] == downloadSegment:
 		return true

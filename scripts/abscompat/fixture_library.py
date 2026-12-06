@@ -11,7 +11,10 @@ with a truncated part, and untagged books that only the folder names describe.
 real-world books: a two-book series in Author/Series/N - Title folders,
 multi-file MP3 books, and M4B books with embedded chapters.
 
-Usage: fixture_library.py OUT_DIR [--librivox]
+--reader-fixtures DIR also creates an EPUB and two local podcast episodes
+under DIR/ebooks and DIR/podcasts, each a separate library root.
+
+Usage: fixture_library.py OUT_DIR [--librivox] [--reader-fixtures DIR]
 Requires ffmpeg on PATH. Run it with `python3 -I`.
 """
 import argparse
@@ -22,6 +25,7 @@ import sys
 import tempfile
 import urllib.parse
 import urllib.request
+import zipfile
 
 AUTHOR, NARRATOR = "Ada Lab", "Noah Reader"
 
@@ -140,15 +144,49 @@ def fetch_librivox(root):
             print("fetched", os.path.join(rel, os.path.basename(out)), flush=True)
 
 
+def make_reader_fixtures(root, scratch):
+    dest = os.path.join(root, "ebooks", AUTHOR, "Passages")
+    os.makedirs(dest, exist_ok=True)
+    path = os.path.join(dest, "Passages.epub")
+    if not os.path.exists(path):
+        with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as book:
+            book.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+            book.writestr("META-INF/container.xml", """<container version="1.0"
+ xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>
+ <rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
+            book.writestr("package.opf", f"""<package xmlns="http://www.idpf.org/2007/opf"
+ version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+ <dc:identifier id="id">urn:abscompat:passages</dc:identifier><dc:title>Passages</dc:title>
+ <dc:creator>{AUTHOR}</dc:creator><dc:language>en</dc:language>
+ <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest>
+ <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+ <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+ <item id="two" href="two.xhtml" media-type="application/xhtml+xml"/></manifest>
+ <spine><itemref idref="one"/><itemref idref="two"/></spine></package>""")
+            html = '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{}</title></head><body>{}</body></html>'
+            book.writestr("nav.xhtml", html.format("Contents", """<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc">
+ <ol><li><a href="one.xhtml">Arrival</a></li><li><a href="two.xhtml">Departure</a></li></ol></nav>"""))
+            for name, title in [("one", "Arrival"), ("two", "Departure")]:
+                paragraphs = "".join(f"<p>{title}, passage {i}.</p>" for i in range(1, 21))
+                book.writestr(name + ".xhtml", html.format(title, f"<h1>{title}</h1>{paragraphs}"))
+    for i, title in enumerate(["Arrival", "Departure"], start=1):
+        make_book(os.path.join(root, "podcasts"), f"Field Notes/{title}.mp3", "mp3", 60 * i,
+                  dict(title=title, album="Field Notes", artist=AUTHOR, track=str(i), date=f"2025-01-0{i}"),
+                  {}, scratch)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
     ap.add_argument("--librivox", action="store_true", help="also download the LibriVox books (~1 GB)")
+    ap.add_argument("--reader-fixtures", metavar="DIR", help="create separate ebook and podcast library roots here")
     a = ap.parse_args()
     root = os.path.abspath(a.out)
     with tempfile.TemporaryDirectory() as scratch:
         for rel, codec, seconds, tags, opts in BOOKS:
             make_book(root, rel, codec, seconds, tags, opts, scratch)
+        if a.reader_fixtures:
+            make_reader_fixtures(a.reader_fixtures, scratch)
     for rel in FOLDER_COVERS:
         if not os.path.exists(os.path.join(root, rel)):
             cover(os.path.join(root, rel))

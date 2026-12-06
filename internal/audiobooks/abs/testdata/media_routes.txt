@@ -19,7 +19,10 @@ GET /abs/api/healthcheck	non-media
 GET /abs/api/init	non-media
 GET /abs/api/items/{id}	non-media
 GET /abs/api/items/{id}/cover	non-media
+GET /abs/api/items/{id}/ebook	media	transfer	viewer_egress	false	true
+HEAD /abs/api/items/{id}/ebook	media	transfer	viewer_egress	false	true
 GET /abs/api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
+HEAD /abs/api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
 PATCH /abs/api/items/{id}/ebook/{fileid}/status	non-media
 GET /abs/api/items/{id}/similar	non-media
 GET /abs/api/items/{libraryItemId}/file/{ino}	media	transfer	viewer_egress	false	true
@@ -108,7 +111,10 @@ GET /api/healthcheck	non-media
 GET /api/init	non-media
 GET /api/items/{id}	non-media
 GET /api/items/{id}/cover	non-media
+GET /api/items/{id}/ebook	media	transfer	viewer_egress	false	true
+HEAD /api/items/{id}/ebook	media	transfer	viewer_egress	false	true
 GET /api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
+HEAD /api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
 PATCH /api/items/{id}/ebook/{fileid}/status	non-media
 GET /api/items/{id}/similar	non-media
 GET /api/items/{libraryItemId}/file/{ino}	media	transfer	viewer_egress	false	true
@@ -203,7 +209,10 @@ GET /abs/api/healthcheck	non-media
 GET /abs/api/init	non-media
 GET /abs/api/items/{id}	non-media
 GET /abs/api/items/{id}/cover	non-media
+GET /abs/api/items/{id}/ebook	media	transfer	viewer_egress	false	true
+HEAD /abs/api/items/{id}/ebook	media	transfer	viewer_egress	false	true
 GET /abs/api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
+HEAD /abs/api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
 PATCH /abs/api/items/{id}/ebook/{fileid}/status	non-media
 GET /abs/api/items/{id}/similar	non-media
 GET /abs/api/items/{libraryItemId}/file/{ino}	media	transfer	viewer_egress	false	true
@@ -292,7 +301,10 @@ GET /api/healthcheck	non-media
 GET /api/init	non-media
 GET /api/items/{id}	non-media
 GET /api/items/{id}/cover	non-media
+GET /api/items/{id}/ebook	media	transfer	viewer_egress	false	true
+HEAD /api/items/{id}/ebook	media	transfer	viewer_egress	false	true
 GET /api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
+HEAD /api/items/{id}/ebook/{fileid}	media	transfer	viewer_egress	false	true
 PATCH /api/items/{id}/ebook/{fileid}/status	non-media
 GET /api/items/{id}/similar	non-media
 GET /api/items/{libraryItemId}/file/{ino}	media	transfer	viewer_egress	false	true
