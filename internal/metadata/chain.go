@@ -397,7 +397,9 @@ func ResolveChainWithChecker(
 	for _, e := range chainEntries {
 		if e.Enabled {
 			enabledEntries = append(enabledEntries, e)
-		} else if e.Local {
+		} else if e.Local || (contentLevel == models.MediaTypePodcast && e.CapabilityID == PodcastProviderID) {
+			// A podcast library can have just one provider. Disabling it must
+			// also stop the chain-less fallback from sending show titles to Apple.
 			localOff[capabilityKey{e.PluginInstallationID, e.CapabilityID}] = true
 		}
 	}

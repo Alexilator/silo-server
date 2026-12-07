@@ -3753,6 +3753,12 @@
       "value": "Samo gostitelj"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Iskalni niz"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

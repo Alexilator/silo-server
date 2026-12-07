@@ -3662,6 +3662,12 @@
       "value": "僅限主持人"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "搜尋字詞"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

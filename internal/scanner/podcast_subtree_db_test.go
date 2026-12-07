@@ -299,6 +299,36 @@ func TestScanSubtreeIndexesPodcastShowFolders(t *testing.T) {
 	f.requireOnlyPodcastItems(t)
 }
 
+func TestPodcastRescanPreservesDirectoryMatchDB(t *testing.T) {
+	f := newPodcastSubtreeFixture(t)
+	path := f.addEpisode(t, "Field Notes", "Pilot.mp3", "Field Notes", "Pilot", "1")
+	f.scanFolder(t)
+	before := f.fileRow(t, path)
+	if _, err := f.pool.Exec(t.Context(), `INSERT INTO podcast_show_matches(content_id,itunes_id,details) VALUES ($1,42,'{}')`, before.contentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(t.Context(), `UPDATE media_items SET title='Selected show' WHERE content_id=$1`, before.contentID); err != nil {
+		t.Fatal(err)
+	}
+	// No track tag: sorting this new file first would also give it the pilot's number.
+	next := f.addEpisode(t, "Field Notes", "Next.mp3", "Field Notes", "Next", "")
+	requireCounts(t, next, f.scanSubtree(t, next), 1, 0, 1, 0)
+	got := f.requireEpisodeOf(t, path, filepath.Dir(path), "Selected show")
+	added := f.requireEpisodeOf(t, next, filepath.Dir(path), "Selected show")
+	if added.contentID != before.contentID || added.episodeID == before.episodeID {
+		t.Fatalf("new episode: show=%q episode=%q; original: show=%q episode=%q", added.contentID, added.episodeID, before.contentID, before.episodeID)
+	}
+	title, err := NewScannedGroupRepository(f.pool).PodcastScanTitle(t.Context(), f.folder.ID, got.contentID)
+	if err != nil || got.contentID != before.contentID || got.episodeID != before.episodeID || title != "Field Notes" {
+		t.Fatalf("after rescan: show=%q episode=%q scanned title=%q error=%v", got.contentID, got.episodeID, title, err)
+	}
+	f.addEpisode(t, "Field Notes", "Next.mp3", "Field Notes", "Next", "1")
+	f.scanFolder(t)
+	if f.fileRow(t, next).episodeID != added.episodeID || f.fileRow(t, path).episodeID != before.episodeID {
+		t.Fatal("duplicate track tags changed episode IDs during full scan")
+	}
+}
+
 // TestScanSubtreeReconcilesOnlyTheScannedPodcastShow checks that a show-folder
 // scan marks missing only the files of that show and leaves the other shows in
 // the library, and that it leaves a show folder alone when it cannot verify

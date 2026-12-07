@@ -305,18 +305,14 @@ function buildMediaItemMenuModel({
       });
 
       if (mediaType === "movie" || mediaType === "series" || mediaType === "audiobook") {
-        entries.push(
-          {
-            kind: "action",
-            key: "editMetadata",
-            label: t("web.item.menu.editMetadata"),
-          },
-          {
-            kind: "action",
-            key: "matchItem",
-            label: t("web.item.menu.matchItem"),
-          },
-        );
+        entries.push({
+          kind: "action",
+          key: "editMetadata",
+          label: t("web.item.menu.editMetadata"),
+        });
+      }
+      if (["movie", "series", "audiobook", "podcast"].includes(mediaType)) {
+        entries.push({ kind: "action", key: "matchItem", label: t("web.item.menu.matchItem") });
       }
     }
   }

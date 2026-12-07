@@ -20,6 +20,19 @@ func NewScannedGroupRepository(pool *pgxpool.Pool) *ScannedGroupRepository {
 	return &ScannedGroupRepository{pool: pool}
 }
 
+// PodcastScanTitle reads the show title from its scoped episode files. These
+// scanners record base_title even when no video-style group snapshot exists.
+func (r *ScannedGroupRepository) PodcastScanTitle(ctx context.Context, folderID int, contentID string) (string, error) {
+	var title string
+	err := r.pool.QueryRow(ctx, `SELECT base_title FROM media_files
+		WHERE ($1::int = 0 OR media_folder_id = $1) AND content_id = $2 AND base_type = 'podcast' AND missing_since IS NULL
+		  AND base_title <> '' ORDER BY id LIMIT 1`, folderID, contentID).Scan(&title)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return title, err
+}
+
 const scannedGroupColumns = `media_folder_id, group_key_version, content_group_key, state, inferred_type,
 	type_confidence, base_title, base_year, tmdb_id, imdb_id, tvdb_id, observed_file_count,
 	sample_file_path, sample_observed_root_path, evidence_json, override_source, first_seen_at, last_seen_at`

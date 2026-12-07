@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -98,18 +99,24 @@ type podcastMedia struct {
 	count    int
 	size     int64
 	episodes []podcastEpisode
+	match    *models.PodcastShow
 }
 
 func newPodcastMedia(li LibraryItem, stats *models.AudiobookFileStats) *podcastMedia {
 	var tags map[string]string
+	var match *models.PodcastShow
 	if stats != nil {
 		tags = metaTagsFor(stats.PodcastFileDetails)
+		match = stats.PodcastMatch
 	}
 	return &podcastMedia{id: li.ID, metadata: li.Media.Metadata, cover: li.Media.CoverPath,
-		count: li.NumFiles, size: li.Size, episodes: []podcastEpisode{}, fileTags: tags}
+		count: li.NumFiles, size: li.Size, episodes: []podcastEpisode{}, fileTags: tags, match: match}
 }
 
 func (p *podcastMedia) author() string {
+	if p.match != nil && p.metadata.Publisher != nil {
+		return *p.metadata.Publisher
+	}
 	return cmp.Or(p.metadata.AuthorName, p.fileTags["tagAlbumArtist"], p.fileTags["tagArtist"])
 }
 
@@ -139,6 +146,19 @@ func (p *podcastMedia) mediaMetadata(expanded bool) podcastMetadata {
 	}
 	if out.Language == nil {
 		out.Language = optString(p.fileTags["tagLanguage"])
+	}
+	if show := p.match; show != nil {
+		out.ItunesID = new(strconv.FormatInt(show.ID, 10))
+		if show.ArtistID != nil {
+			out.ItunesArtistID = new(strconv.FormatInt(*show.ArtistID, 10))
+		}
+		out.FeedURL, out.ItunesPageURL, out.ImageURL = optString(show.FeedURL), optString(show.PageURL), show.Cover
+		out.Explicit = show.Explicit
+		if date, err := time.Parse(time.RFC3339, show.ReleaseDate); err == nil &&
+			((out.ReleaseDate != nil && *out.ReleaseDate == date.Format(time.DateOnly)) ||
+				(out.ReleaseDate == nil && m.PublishedYear != nil && *m.PublishedYear+"-01-01" == date.Format(time.DateOnly))) {
+			out.ReleaseDate = &show.ReleaseDate
+		}
 	}
 	if expanded {
 		out.TitleIgnorePrefix = &m.TitleIgnorePrefix

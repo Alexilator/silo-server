@@ -1886,6 +1886,9 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 				return nil, fmt.Errorf("loading item to identify: %w", err)
 			}
 		}
+		if existing != nil && existing.Type == models.MediaTypePodcast {
+			return s.processPodcast(ctx, req, existing, resolveChain)
+		}
 		// An admin whose choice corrects the item's match (see
 		// identityChoiceCorrects) sets its identity: the stored identity IDs
 		// they didn't name came from the previous match, so they're dropped
@@ -1919,6 +1922,9 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 		existing, err := s.itemRepo.GetByID(ctx, req.ContentID)
 		if err != nil {
 			return nil, fmt.Errorf("loading existing item: %w", err)
+		}
+		if existing.Type == models.MediaTypePodcast {
+			return s.processPodcast(ctx, req, existing, resolveChain)
 		}
 		if existing.TmdbID != "" {
 			accumulatedIDs["tmdb"] = existing.TmdbID

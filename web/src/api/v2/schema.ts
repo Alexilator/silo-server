@@ -23073,6 +23073,7 @@ export interface components {
       provider_ids?: {
         [key: string]: string;
       };
+      /** @description Search term. Podcasts search only this field and preserve Apple directory order. */
       title?: string;
       tmdb_id?: string;
       tvdb_id?: string;
@@ -35231,6 +35232,8 @@ export interface components {
       provider_ids: {
         [key: string]: string;
       };
+      /** @description Publisher of a podcast show, as listed by the directory. */
+      publisher?: string;
       sources: string[];
       title: string;
       title_is_fallback?: boolean;

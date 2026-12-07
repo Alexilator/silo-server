@@ -538,6 +538,7 @@ type Dependencies struct {
 	// MetadataSearcher looks books up with Silo's metadata providers for the
 	// /api/search routes. May be nil; searches then find nothing.
 	MetadataSearcher MetadataSearcher
+	PodcastDirectory PodcastDirectory
 	// SocketIO is the Socket.io server mounted at /abs/socket.io/. May be nil;
 	// the route is only registered when a non-nil value is supplied.
 	SocketIO SocketIOServer

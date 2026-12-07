@@ -2718,6 +2718,7 @@ func main() {
 		deps.LibraryIngester = libraryIngestExecutor
 		if metadataService != nil {
 			libraryIngestExecutor.SetLocalSidecarChecker(metadataService)
+			libraryIngestExecutor.SetPodcastMatcher(metadataService.MatchPodcastShows)
 		}
 		if deps.DB != nil {
 			libraryScanQueue = scanqueue.NewService(
@@ -4173,6 +4174,9 @@ func main() {
 			EventBus:       deps.EventBus,
 			// The admin routes' writes join /api/v2's in the audit log.
 			Audit: abs.AuditLog{Writer: deps.ActivityLogWriter, NodeID: deps.NodeID, Tail: deps.LogStreamHub},
+		}
+		if metadataService != nil {
+			absHDeps.PodcastDirectory = metadataService
 		}
 		if apiRedisClient != nil {
 			absHDeps.ShareAttempts = ratelimit.NewRedisAttemptLimiter(apiRedisClient, abs.ShareAttemptPolicy)

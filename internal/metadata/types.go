@@ -259,6 +259,7 @@ type MatchIdentityHint struct {
 type SearchQuery struct {
 	Title                     string
 	Author                    string // optional creator hint (e.g. ebook author) folded into the search query
+	Country                   string // optional storefront for directory searches
 	Year                      int
 	ContentType               string            // media_items.type value
 	ProviderIDs               map[string]string // Accumulated IDs from prior providers
@@ -272,6 +273,7 @@ type SearchQuery struct {
 
 // SearchResult is returned from SearchProvider.Search().
 type SearchResult struct {
+	Podcast          *models.PodcastShow
 	Name             string
 	OriginalTitle    string
 	TitleAliases     []TitleAlias
@@ -337,6 +339,7 @@ type PersonDetailResult struct {
 
 // MetadataResult carries structured metadata from a single provider.
 type MetadataResult struct {
+	Podcast     *models.PodcastShow
 	HasMetadata bool
 	ProviderIDs map[string]string
 	// WorkClaims are the work ids of an audiobook or ebook, kept out of

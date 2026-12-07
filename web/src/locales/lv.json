@@ -3736,6 +3736,12 @@
       "value": "Tikai rīkotājs"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Meklēšanas vaicājums"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

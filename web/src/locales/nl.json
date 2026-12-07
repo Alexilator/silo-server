@@ -3695,6 +3695,12 @@
       "value": "Alleen host"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Zoekterm"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

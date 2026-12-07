@@ -3687,6 +3687,12 @@
       "value": "Ainult korraldaja"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Otsingusõna"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

@@ -43,6 +43,7 @@ func TestResolverResolvesVanishedMediaFile(t *testing.T) {
 		{name: "Episode.mkv", libraryType: "tv", wantMode: ModeSubtree, wantDir: true},
 		{name: "Book.epub", libraryType: "ebooks", wantMode: ModeFile},
 		{name: "Audiobook.m4b", libraryType: "audiobooks", wantMode: ModeFile},
+		{name: "Episode.mp3", libraryType: "podcasts", wantMode: ModeFile},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -71,6 +72,24 @@ func TestResolverResolvesVanishedMediaFile(t *testing.T) {
 				t.Fatalf("unexpected target: %#v", target)
 			}
 		})
+	}
+}
+
+func TestResolverAcceptsPodcastEpisodeFile(t *testing.T) {
+	root := t.TempDir()
+	show := filepath.Join(root, "Field Notes")
+	if err := os.Mkdir(show, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(show, "Check-in.mp3")
+	if err := os.WriteFile(path, []byte("episode"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folder := &models.MediaFolder{ID: 2, Type: "podcasts", Enabled: true, Paths: []string{root}}
+	r := NewResolver(&fakeFolderRepo{folders: []*models.MediaFolder{folder}})
+	target, err := r.Resolve(t.Context(), Request{LibraryID: &folder.ID, Path: path})
+	if err != nil || target.Mode != ModeFile || target.Path != path || target.Folder.ID != folder.ID {
+		t.Fatalf("resolve podcast file: target=%+v error=%v", target, err)
 	}
 }
 

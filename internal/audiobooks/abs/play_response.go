@@ -126,6 +126,8 @@ func (h *Handler) handlePlayStart(w http.ResponseWriter, r *http.Request) {
 		sess.MediaFileID = &fid
 		if ep := files[0].PodcastEpisode; ep != nil {
 			sess.EpisodeTitle = ep.Title
+			_, author := sessionMediaMetadata(item)
+			sess.PodcastDisplay = &PodcastSessionDisplay{Author: author, HasCover: itemCoverPath(item, "") != nil}
 		}
 	}
 	// Persist the session row so syncs, the close and the public track

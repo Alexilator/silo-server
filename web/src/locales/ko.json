@@ -3662,6 +3662,12 @@
       "value": "호스트만"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "검색어"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

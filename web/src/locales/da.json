@@ -3687,6 +3687,12 @@
       "value": "Kun vært"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Søgeord"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

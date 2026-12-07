@@ -271,6 +271,10 @@ func (s *ABSMediaStore) LibraryStats(ctx context.Context, lib abs.AudiobookLibra
 		return st, errNoPool
 	}
 	items, args := libraryStatItems(lib, access)
+	genreTieOrder := "g.genre"
+	if lib.MediaType() == models.MediaTypePodcast {
+		genreTieOrder = podcastGenreTieOrder
+	}
 	rows, err := s.Pool.Query(ctx, `
 		WITH books AS MATERIALIZED (`+items+`), authors AS (
 			SELECT p.id, p.name, COUNT(DISTINCT b.content_id)::int AS books
@@ -290,7 +294,8 @@ func (s *ABSMediaStore) LibraryStats(ctx context.Context, lib abs.AudiobookLibra
 		UNION ALL
 		(SELECT 'author', id::text, name, books, 0, 0, 0 FROM authors ORDER BY books DESC, name, id LIMIT 10)
 		UNION ALL
-		(SELECT 'genre', '', g, COUNT(*)::bigint, 0, 0, 0 FROM books, unnest(books.genres) g WHERE g <> '' GROUP BY g ORDER BY COUNT(*) DESC, g)`,
+		(SELECT 'genre', '', g.genre, COUNT(*)::bigint, 0, 0, 0 FROM books, unnest(books.genres) AS g(genre)
+		 WHERE g.genre <> '' GROUP BY g.genre ORDER BY COUNT(*) DESC, `+genreTieOrder+`)`,
 		args...)
 	if err != nil {
 		return st, fmt.Errorf("abs_media_store: library stats: %w", err)

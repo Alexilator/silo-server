@@ -18802,6 +18802,7 @@
             "type": "object"
           },
           "title": {
+            "description": "Search term. Podcasts search only this field and preserve Apple directory order.",
             "maxLength": 2000,
             "type": "string"
           },
@@ -48893,6 +48894,10 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "publisher": {
+            "description": "Publisher of a podcast show, as listed by the directory.",
+            "type": "string"
           },
           "sources": {
             "items": {

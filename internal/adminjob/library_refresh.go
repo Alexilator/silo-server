@@ -74,7 +74,8 @@ type LibraryRefreshItem struct {
 	// Audiobook marks an audiobook. A full refresh reads its tags again and
 	// leaves provider matching to the audiobook enricher; a quick refresh
 	// skips it.
-	Audiobook bool
+	Audiobook      bool
+	PodcastMatched bool
 }
 
 type libraryRefreshItemLister interface {
@@ -116,10 +117,11 @@ func NewPGLibraryRefreshItemLister(pool *pgxpool.Pool) *PGLibraryRefreshItemList
 func (l *PGLibraryRefreshItemLister) ListLibraryItems(ctx context.Context, libraryID int, mode LibraryRefreshMode) ([]LibraryRefreshItem, error) {
 	query := `
 		SELECT mi.content_id, COALESCE(mi.tmdb_id, ''), COALESCE(mi.tvdb_id, ''), COALESCE(mi.imdb_id, ''),
-		       mi.type = 'audiobook'
+		       mi.type = 'audiobook', pm.content_id IS NOT NULL
 		FROM media_item_libraries mil
 		JOIN media_folders f ON f.id = mil.media_folder_id
 		JOIN media_items mi ON mi.content_id = mil.content_id
+		LEFT JOIN podcast_show_matches pm ON pm.content_id = mi.content_id
 		WHERE mil.media_folder_id = $1
 		  -- An item an admin ignored is left unmatched on purpose; refreshing
 		  -- it would only rescan its folder for nothing. An ignored audiobook
@@ -130,6 +132,8 @@ func (l *PGLibraryRefreshItemLister) ListLibraryItems(ctx context.Context, libra
 	if normalizeLibraryRefreshMode(mode) == LibraryRefreshModeQuick {
 		query += `
 		  AND (
+		    (pm.content_id IS NOT NULL AND (mi.last_refreshed IS NULL OR mi.refresh_failures > 0))
+		    OR (
 			COALESCE(mi.tmdb_id, '') <> ''
 			OR COALESCE(mi.tvdb_id, '') <> ''
 			OR COALESCE(mi.imdb_id, '') <> ''
@@ -193,7 +197,7 @@ func (l *PGLibraryRefreshItemLister) ListLibraryItems(ctx context.Context, libra
 				AND LOWER(TRIM(mi.default_metadata_language))
 					<> LOWER(TRIM(COALESCE(NULLIF(f.metadata_language, ''), 'en')))
 			)
-		  )`
+		  ))`
 	}
 
 	query += "\n\t\tORDER BY mi.content_id ASC"
@@ -207,7 +211,7 @@ func (l *PGLibraryRefreshItemLister) ListLibraryItems(ctx context.Context, libra
 	items := make([]LibraryRefreshItem, 0)
 	for rows.Next() {
 		var item LibraryRefreshItem
-		if err := rows.Scan(&item.ContentID, &item.TmdbID, &item.TvdbID, &item.ImdbID, &item.Audiobook); err != nil {
+		if err := rows.Scan(&item.ContentID, &item.TmdbID, &item.TvdbID, &item.ImdbID, &item.Audiobook, &item.PodcastMatched); err != nil {
 			return nil, fmt.Errorf("scan library refresh item: %w", err)
 		}
 		items = append(items, item)
@@ -360,7 +364,7 @@ func (e *LibraryRefreshExecutor) Execute(
 			withoutIDs = append(withoutIDs, item.ContentID)
 			continue
 		}
-		if item.TmdbID == "" && item.TvdbID == "" && item.ImdbID == "" {
+		if !item.PodcastMatched && item.TmdbID == "" && item.TvdbID == "" && item.ImdbID == "" {
 			withoutIDs = append(withoutIDs, item.ContentID)
 		} else {
 			withIDs = append(withIDs, item.ContentID)

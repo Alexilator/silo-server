@@ -3753,6 +3753,12 @@
       "value": "Pouze hostitel"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Hledaný výraz"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

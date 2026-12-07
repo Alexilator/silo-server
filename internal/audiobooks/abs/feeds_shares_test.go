@@ -568,6 +568,68 @@ func TestPodcastRoutesOnBooks(t *testing.T) {
 	expect(t, "podcast search without a term", hb.do("2", http.MethodGet, "/api/search/podcast", "", ""), http.StatusBadRequest, `{"error":"Query parameter \"term\" is required"}`)
 }
 
+type testPodcastDirectory struct {
+	country string
+}
+
+func (*testPodcastDirectory) PodcastDirectoryEnabled(context.Context) (bool, error) { return true, nil }
+
+func (d *testPodcastDirectory) SearchPodcastDirectory(_ context.Context, _ int, term, country string) ([]models.PodcastShow, error) {
+	d.country = country
+	return []models.PodcastShow{
+		{ID: 31, PodcastShowDetails: models.PodcastShowDetails{Title: term, Explicit: true}},
+		{ID: 12, DescriptionHTML: "<p>News <b>&amp;</b> science</p>", PodcastShowDetails: models.PodcastShowDetails{
+			Title: term, ArtistName: "Publisher", Cover: new("https://example.org/12.jpg"),
+		}},
+	}, nil
+}
+
+func TestPodcastDirectoryRoutes(t *testing.T) {
+	hb := newH2Harness(t)
+	dir := &testPodcastDirectory{}
+	hb.h.deps.PodcastDirectory = dir
+	rec := hb.do("1", http.MethodGet, "/api/search/providers", "", "")
+	var providers struct {
+		Providers struct{ Podcasts []providerOption }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &providers); err != nil ||
+		!slices.Equal(providers.Providers.Podcasts, []providerOption{{Value: "itunes", Text: "iTunes"}}) {
+		t.Fatalf("podcast providers: %s (%v)", rec.Body, err)
+	}
+	search := func(user, country string, ids ...int64) {
+		t.Helper()
+		path := "/api/search/podcast?term=Field+Notes"
+		if country != "" {
+			path += "&country=" + country
+		} else {
+			country = "us"
+		}
+		rec := hb.do(user, http.MethodGet, path, "", "")
+		var hits []struct {
+			ID                                               int64
+			Title, ArtistName, Description, DescriptionPlain string
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &hits); err != nil || len(hits) != len(ids) || dir.country != country {
+			t.Fatalf("search country %q: %s (%v), provider received %q", country, rec.Body, err, dir.country)
+		}
+		for i, hit := range hits {
+			if hit.ID != ids[i] || hit.Title != "Field Notes" {
+				t.Fatalf("result %d: %+v", i, hit)
+			}
+			if hit.ID == 12 && (hit.ArtistName != "Publisher" || hit.Description != "<p>News <b>&amp;</b> science</p>" || hit.DescriptionPlain != "News & science") {
+				t.Fatalf("directory description: %+v", hit)
+			}
+		}
+	}
+	search("1", "", 31, 12)
+	limited := catalog.AccessFilter{}
+	limited.MaxAdvisoryAge = 12
+	hb.owners.set("2", "", limited)
+	search("2", "ca", 12)
+	expect(t, "podcast covers", hb.do("2", http.MethodGet, "/api/search/covers?title=Field+Notes&podcast=1", "", ""), http.StatusOK,
+		`{"results":["https://example.org/12.jpg"]}`)
+}
+
 // Requests no route serves answer as Express does on Audiobookshelf.
 func TestUnknownRoutesAnswerLikeExpress(t *testing.T) {
 	hb := newH2Harness(t)

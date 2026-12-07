@@ -3687,6 +3687,12 @@
       "value": "Vain järjestäjä"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Hakusana"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

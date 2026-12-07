@@ -44,9 +44,9 @@ func (s *ABSPlaybackSessionStore) InsertPlaybackSession(ctx context.Context, ses
 		  (id, user_id, profile_id, content_id, media_file_id,
 		   started_at, last_sync_at, time_listening_seconds, current_position_seconds,
 		   library_id, device_info, media_player, play_method, start_time_seconds, duration_seconds,
-		   sign_in_family_id, api_key_id, episode_id, episode_title)
+		   sign_in_family_id, api_key_id, episode_id, episode_title, podcast_display)
 		VALUES ($1, $2, $3, $4, $5, now(), now(), 0, $6, NULLIF($7, ''), $8, NULLIF($9, ''), $10, $6, $11,
-		        NULLIF($12, ''), $13, NULLIF($14, ''), NULLIF($15, ''))
+		        NULLIF($12, ''), $13, NULLIF($14, ''), NULLIF($15, ''), $16)
 		ON CONFLICT (id) DO NOTHING`,
 		sess.ID,
 		uid,
@@ -63,6 +63,7 @@ func (s *ABSPlaybackSessionStore) InsertPlaybackSession(ctx context.Context, ses
 		apiKeyID,
 		sess.EpisodeID,
 		sess.EpisodeTitle,
+		sess.PodcastDisplay,
 	)
 	if err != nil {
 		return fmt.Errorf("abs_playback_session_store: insert: %w", err)
@@ -78,7 +79,7 @@ const sessionColumns = `id, user_id, profile_id, content_id,
 	       COALESCE(library_id, ''), device_info, COALESCE(media_player, ''), play_method,
 	       start_time_seconds, duration_seconds,
 	       COALESCE(sign_in_family_id, ''), COALESCE(api_key_id, 0),
-	       COALESCE(transcode_node_id, 0), COALESCE(transcode_node_url, ''), COALESCE(episode_id, ''), COALESCE(episode_title, '')`
+	       COALESCE(transcode_node_id, 0), COALESCE(transcode_node_url, ''), COALESCE(episode_id, ''), COALESCE(episode_title, ''), podcast_display`
 
 func scanSession(row pgx.Row) (abs.ABSPlaybackSession, error) {
 	var sess abs.ABSPlaybackSession
@@ -93,7 +94,7 @@ func scanSession(row pgx.Row) (abs.ABSPlaybackSession, error) {
 		&sess.StartTimeSeconds, &sess.DurationSeconds,
 		&sess.SignInFamilyID, &sess.APIKeyID,
 		&sess.TranscodeNodeID, &sess.TranscodeNodeURL,
-		&sess.EpisodeID, &sess.EpisodeTitle,
+		&sess.EpisodeID, &sess.EpisodeTitle, &sess.PodcastDisplay,
 	)
 	if err != nil {
 		return abs.ABSPlaybackSession{}, err
@@ -234,13 +235,13 @@ func startReportedPlayTx(ctx context.Context, tx pgx.Tx, uid int, p abs.Reported
 		  (id, user_id, profile_id, content_id, media_file_id, started_at, last_sync_at,
 		   time_listening_seconds, current_position_seconds, client_session_id,
 		   reported_listening_base, reported_listening_total,
-		   library_id, device_info, media_player, play_method, start_time_seconds, duration_seconds, episode_id, episode_title)
+		   library_id, device_info, media_player, play_method, start_time_seconds, duration_seconds, episode_id, episode_title, podcast_display)
 		VALUES ($1, $2, $3, $4, $5, now(), now(), 0, $6, $7, GREATEST($8::double precision, 0), $8,
-		        NULLIF($9, ''), $10, NULLIF($11, ''), $12, $13, $14, NULLIF($15, ''), NULLIF($16, ''))
+		        NULLIF($9, ''), $10, NULLIF($11, ''), $12, $13, $14, NULLIF($15, ''), NULLIF($16, ''), $17)
 		RETURNING started_at`,
 		newID, uid, p.ProfileID, p.ContentID, p.MediaFileID, p.PositionSeconds, p.ClientSessionID, p.ListeningSeconds,
 		d.LibraryID, nullableJSON(d.DeviceInfo), d.MediaPlayer, d.PlayMethod, d.StartTimeSeconds, d.DurationSeconds,
-		p.EpisodeID, d.EpisodeTitle).Scan(&st.StartedAt)
+		p.EpisodeID, d.EpisodeTitle, d.PodcastDisplay).Scan(&st.StartedAt)
 	return st, err
 }
 
@@ -322,14 +323,14 @@ func recordLocalSessionTx(ctx context.Context, tx pgx.Tx, uid int, ls abs.LocalS
 			  (id, user_id, profile_id, content_id, started_at, last_sync_at, closed_at,
 			   time_listening_seconds, current_position_seconds, client_session_id,
 			   reported_listening_base, reported_listening_total,
-			   library_id, device_info, media_player, play_method, start_time_seconds, duration_seconds, episode_id, episode_title)
+			   library_id, device_info, media_player, play_method, start_time_seconds, duration_seconds, episode_id, episode_title, podcast_display)
 			VALUES ($1, $2, $3, $4, LEAST($7::timestamptz, now()),
 			        LEAST(GREATEST($8::timestamptz, $7::timestamptz), now()), now(),
 			        FLOOR($5::double precision)::integer, $6, $1, 0, $5,
-			        NULLIF($9, ''), $10, NULLIF($11, ''), $12, $13, $14, NULLIF($15, ''), NULLIF($16, ''))
+			        NULLIF($9, ''), $10, NULLIF($11, ''), $12, $13, $14, NULLIF($15, ''), NULLIF($16, ''), $17)
 			ON CONFLICT (id) DO NOTHING`,
 			ls.ID, uid, ls.ProfileID, ls.ContentID, listening, position, ls.StartedAt, ls.UpdatedAt,
-			d.LibraryID, nullableJSON(d.DeviceInfo), d.MediaPlayer, d.PlayMethod, d.StartTimeSeconds, d.DurationSeconds, ls.EpisodeID, d.EpisodeTitle)
+			d.LibraryID, nullableJSON(d.DeviceInfo), d.MediaPlayer, d.PlayMethod, d.StartTimeSeconds, d.DurationSeconds, ls.EpisodeID, d.EpisodeTitle, d.PodcastDisplay)
 		// No row means another account took the id meanwhile.
 		return err == nil && tag.RowsAffected() == 1, err
 	case err != nil:

@@ -3753,6 +3753,12 @@
       "value": "Tylko host"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Wyszukiwana fraza"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

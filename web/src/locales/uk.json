@@ -3789,6 +3789,12 @@
       "value": "Лише організатор"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Пошуковий запит"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

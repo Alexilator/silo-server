@@ -3687,6 +3687,12 @@
       "value": "Host only"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Search Term"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

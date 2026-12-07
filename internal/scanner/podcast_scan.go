@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -449,6 +450,15 @@ func (s *Scanner) findOrCreatePodcastShowTx(ctx context.Context, tx pgx.Tx, fold
 
 // updatePodcastShowTx applies the parsed show's metadata to an existing item.
 func (s *Scanner) updatePodcastShowTx(ctx context.Context, tx pgx.Tx, contentID string, show *parsedPodcastShow) error {
+	// Match writers lock the same parent before saving directory metadata.
+	// Read the match in a fresh statement after a concurrent writer commits.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM media_items WHERE content_id = $1 FOR NO KEY UPDATE`, contentID); err != nil {
+		return err
+	}
+	var matched bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM podcast_show_matches WHERE content_id = $1)`, contentID).Scan(&matched); err != nil || matched {
+		return err
+	}
 	existing, err := s.itemRepo.GetByIDTx(ctx, tx, contentID)
 	if err != nil {
 		return fmt.Errorf("load existing podcast item %s: %w", contentID, err)
@@ -600,7 +610,7 @@ func catalogedPodcastFiles(rows []*models.MediaFile) []catalogedPodcastFile {
 // file could be deleted by another scan's sweep mid-write.
 //
 // Podcast episodes use season_number=0 (no season concept) and
-// episode_number=track.
+// episode_number=track when the number is free. Existing files retain their number.
 func (s *Scanner) upsertPodcastEpisodesAndFiles(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -624,6 +634,10 @@ func (s *Scanner) upsertPodcastEpisodesAndFiles(
 	if err := s.fileRepo.LockByPathsTx(ctx, tx, paths); err != nil {
 		return err
 	}
+	numbers, err := podcastEpisodeNumbers(ctx, tx, showContentID, show.Episodes)
+	if err != nil {
+		return fmt.Errorf("assign podcast episode numbers: %w", err)
+	}
 
 	files := make([]models.MediaFile, 0, len(show.Episodes))
 	for _, ep := range show.Episodes {
@@ -645,7 +659,7 @@ func (s *Scanner) upsertPodcastEpisodesAndFiles(
 			ContentID:     episodeID,
 			SeriesID:      showContentID,
 			SeasonNumber:  0,
-			EpisodeNumber: ep.Track,
+			EpisodeNumber: numbers[ep.Path],
 			Title:         ep.Title,
 		}
 		// Upsert writes back the stored content_id (preserving existing on conflict).
@@ -657,7 +671,7 @@ func (s *Scanner) upsertPodcastEpisodesAndFiles(
 			ContentID:          showContentID,
 			EpisodeID:          episode.ContentID,
 			SeasonNumber:       0,
-			EpisodeNumber:      ep.Track,
+			EpisodeNumber:      numbers[ep.Path],
 			MediaFolderID:      folder.ID,
 			CanonicalRootPath:  folderPath,
 			ObservedRootPath:   folderPath,
@@ -692,6 +706,48 @@ func (s *Scanner) upsertPodcastEpisodesAndFiles(
 		return fmt.Errorf("upsert podcast library membership: %w", err)
 	}
 	return nil
+}
+
+// Episode upserts match on number. Keep the number of every cataloged path,
+// including missing files, so an inserted or retagged track cannot take its progress.
+func podcastEpisodeNumbers(ctx context.Context, tx pgx.Tx, showID string, episodes []parsedPodcastEpisode) (map[string]int, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT e.episode_number, COALESCE(f.file_path, '')
+		FROM episodes e LEFT JOIN media_files f ON f.episode_id = e.content_id AND f.content_id = e.series_id
+		WHERE e.series_id = $1 AND e.season_number = 0`, showID)
+	if err != nil {
+		return nil, err
+	}
+	byPath := make(map[string]int)
+	used := make(map[int]bool)
+	var number int
+	var path string
+	if _, err := pgx.ForEachRow(rows, []any{&number, &path}, func() error {
+		byPath[path] = number
+		used[number] = true
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for _, ep := range episodes {
+		if _, known := byPath[ep.Path]; !known && ep.Track > 0 && ep.Track <= math.MaxInt32 && !used[ep.Track] {
+			byPath[ep.Path] = ep.Track
+			used[ep.Track] = true
+		}
+	}
+	// Reserve the requested numbers before allocating the remaining files.
+	next := 1
+	for _, ep := range episodes {
+		if _, ok := byPath[ep.Path]; ok {
+			continue
+		}
+		for used[next] {
+			next++
+		}
+		byPath[ep.Path] = next
+		next++
+	}
+	return byPath, nil
 }
 
 func podcastIdentityConfidence(show *parsedPodcastShow, episode parsedPodcastEpisode) string {

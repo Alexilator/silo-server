@@ -1,6 +1,7 @@
 package abs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,6 +68,8 @@ type localPlaybackSession struct {
 	StartTime     float64 `json:"startTime"`
 	TimeListening float64 `json:"timeListening"`
 	DisplayTitle  string  `json:"displayTitle"`
+	DisplayAuthor string  `json:"displayAuthor"`
+	CoverPath     string  `json:"coverPath"`
 	// PlayMethod and MediaPlayer are stored with the session as sent; a
 	// session without a play method is a local one.
 	PlayMethod  *float64 `json:"playMethod"`
@@ -237,7 +240,7 @@ func (h *Handler) syncOneLocalSession(r *http.Request, a ctxAuth, access catalog
 		return localSyncFailed(sess.ID, invalidLocalSession), nil
 	}
 
-	if !h.trackReportedPlay(r, a, access, sess, budget) {
+	if !h.trackReportedPlay(r, a, access, sess, item, budget) {
 		owned, err := h.recordLocalSession(r, a, access, sess, item)
 		if err != nil {
 			return localSyncFailed(sess.ID, "Failed to record session"), nil
@@ -385,7 +388,12 @@ func (h *Handler) localSessionDetails(r *http.Request, a ctxAuth, access catalog
 		DurationSeconds:  duration,
 	}
 	if sess.EpisodeID != "" {
-		out.EpisodeTitle = sess.DisplayTitle
+		author := sess.DisplayAuthor
+		if author == "" {
+			_, author = sessionMediaMetadata(item)
+		}
+		out.EpisodeTitle = cmp.Or(sess.DisplayTitle, item.Title)
+		out.PodcastDisplay = &PodcastSessionDisplay{Author: author, HasCover: sess.CoverPath != ""}
 	}
 	if sess.MediaPlayer != nil {
 		out.MediaPlayer = *sess.MediaPlayer

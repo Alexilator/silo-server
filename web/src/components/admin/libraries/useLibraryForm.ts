@@ -60,7 +60,8 @@ function contentLevelsForType(libraryType: string): string[] {
     case "manga":
       return ["manga"];
     case "podcasts":
-      return ["podcast", "podcast_episode"];
+    case "podcast":
+      return ["podcast"];
     default:
       return [];
   }

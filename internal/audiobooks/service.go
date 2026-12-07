@@ -111,12 +111,13 @@ type ABSHandlerDeps struct {
 	// People and Pool the edits answer 500, and each other one only turns
 	// off the edits that need it (covers and author photos need Images and
 	// Detail, matches Enricher, item scans ScanRuns).
-	People      *catalog.PersonRepository
-	Images      metadata.ImageByteCacher
-	Enricher    *Enricher
-	ScanRuns    *scanqueue.Repository
-	FFprobePath func() string
-	EventBus    cache.EventBus
+	People           *catalog.PersonRepository
+	Images           metadata.ImageByteCacher
+	Enricher         *Enricher
+	PodcastDirectory abs.PodcastDirectory
+	ScanRuns         *scanqueue.Repository
+	FFprobePath      func() string
+	EventBus         cache.EventBus
 }
 
 // BuildABSHandler wires all production adapters and returns a ready-to-mount
@@ -273,6 +274,7 @@ func (s *Service) BuildABSHandler(deps ABSHandlerDeps) *abs.Handler {
 		FeedAttempts:         deps.FeedAttempts,
 		EreaderDeviceStore:   ereaderDeviceStore,
 		MetadataSearcher:     metadataSearcher,
+		PodcastDirectory:     deps.PodcastDirectory,
 		NativeSessions:       deps.SessionMgr,
 		NativeSessionSyncer:  deps.SessionSyncer,
 		DemoSettings:         demoSettings,

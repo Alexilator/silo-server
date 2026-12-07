@@ -3687,6 +3687,12 @@
       "value": "Само домакинът"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Текст за търсене"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

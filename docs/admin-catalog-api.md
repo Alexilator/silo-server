@@ -865,6 +865,13 @@ one holding most of them wins. Empty values mean the scanner found nothing; the 
 then suggests the item's own title and year. The web fills the Match Item
 fields the admin hasn't edited from the hints and waits for them before it allows a search.
 
+For a podcast, Match Item has one field: **Search Term** (`title`), prefilled
+from the scanned show title in the selected library. The search ignores year and
+provider IDs. Candidates stay in Apple’s order and include the publisher and
+artwork when available. Apply sends `{"provider_ids":{"itunes-podcast":"12345"}}`
+with the chosen collection ID. It updates the local show in place. Two folders
+may select the same collection without sharing episodes or listening progress.
+
 Apply requires nonempty provider IDs and runs the synchronous metadata
 pipeline. It returns `content_id` and `updated`; it is not a queued job. The
 returned `content_id` differs from the path ID when the item moved: a `local-`

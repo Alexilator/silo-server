@@ -44,7 +44,7 @@ type BookMatch struct {
 // providers in place of Audiobookshelf's built-in ones: a provider's value is
 // its Silo slug. A provider name Silo does not have (Audiobookshelf's default
 // "google", say) searches with Silo's first provider, as Audiobookshelf falls
-// back to Google Books. Silo has no podcast directory, author lookup, or
+// back to Google Books. Silo has no author lookup or
 // chapter source, so those searches find nothing, answered as
 // Audiobookshelf answers when its sources find nothing.
 
@@ -109,10 +109,19 @@ func (h *Handler) handleSearchProviders(w http.ResponseWriter, r *http.Request) 
 	}
 	covers := append([]providerOption{{Value: "best", Text: "Best"}}, books...)
 	covers = append(covers, providerOption{Value: "all", Text: "All"})
+	podcasts := []providerOption{}
+	if directory := h.deps.PodcastDirectory; directory != nil {
+		enabled, err := directory.PodcastDirectoryEnabled(r.Context())
+		if err != nil {
+			slog.WarnContext(r.Context(), "abs podcast provider unavailable", "error", err)
+		} else if enabled {
+			podcasts = append(podcasts, providerOption{Value: "itunes", Text: "iTunes"})
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"providers": map[string]any{
 		"books":       books,
 		"booksCovers": covers,
-		keyPodcasts:   []providerOption{},
+		keyPodcasts:   podcasts,
 	}})
 }
 
@@ -251,7 +260,17 @@ func (h *Handler) handleSearchCovers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results := []string{}
-	if q := r.URL.Query().Get("podcast"); q != "1" {
+	if r.URL.Query().Get("podcast") == "1" {
+		shows, ok := h.directoryShows(w, r, title, "")
+		if !ok {
+			return
+		}
+		for _, show := range shows {
+			if show.Cover != nil {
+				results = append(results, *show.Cover)
+			}
+		}
+	} else {
 		seen := map[string]bool{}
 		slugs := searchProviders(h.bookProviders(r.Context()), provider)
 		for _, m := range h.searchBooks(r.Context(), slugs, title, author) {

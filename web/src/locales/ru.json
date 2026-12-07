@@ -3801,6 +3801,12 @@
       "value": "Только организатор"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Поисковый запрос"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

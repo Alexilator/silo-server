@@ -376,7 +376,10 @@ func buildAudioFiles(root string, files []*models.MediaFile, title, year string)
 		} else if layout, ok := defaultChannelLayouts[f.AudioChannels]; ok {
 			af.ChannelLayout = &layout
 		}
-		af.TrackNumFromFilename, af.DiscNumFromFilename = trackAndDiscFromFilename(f.FilePath, title, year)
+		// Audiobookshelf reads track and disc numbers from filenames only for books.
+		if f.PodcastEpisode == nil {
+			af.TrackNumFromFilename, af.DiscNumFromFilename = trackAndDiscFromFilename(f.FilePath, title, year)
+		}
 		out = append(out, af)
 	}
 	return out

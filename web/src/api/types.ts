@@ -5605,6 +5605,7 @@ export type ExecutionResult = import("@/api/v2/schema").components["schemas"]["A
 // Match dialog types
 export interface MatchCandidate {
   title: string;
+  publisher?: string;
   original_title?: string;
   aliases?: Array<{ title: string; language?: string; kind: string; provider?: string }>;
   title_language?: string;

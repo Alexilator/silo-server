@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,6 +33,7 @@ type MatchFolderLookup interface {
 // item's files in a library folder.
 type MatchGroupLookup interface {
 	GetForItem(ctx context.Context, folderID int, contentID string) (*models.ScannedMediaGroup, error)
+	PodcastScanTitle(ctx context.Context, folderID int, contentID string) (string, error)
 }
 
 // MatchMetadataService exposes search and process operations needed by the
@@ -118,6 +120,9 @@ func (h *AdminMatchHandler) SearchAdminItemMatches(ctx context.Context, contentI
 	setMatchProviderID(query.ProviderIDs, "imdb", req.ImdbID)
 	setMatchProviderID(query.ProviderIDs, "tmdb", req.TmdbID)
 	setMatchProviderID(query.ProviderIDs, "tvdb", req.TvdbID)
+	if item.Type == models.MediaTypePodcast {
+		query.Year, query.ProviderIDs = 0, nil
+	}
 
 	candidates, err := h.metadata.SearchAndNormalize(ctx, query, folderID)
 	if err != nil {
@@ -140,12 +145,19 @@ type AdminMatchHints struct {
 // AdminItemMatchHints returns the title, year and provider IDs the scanner
 // parsed for the content group of the item's files in the resolved library.
 func (h *AdminMatchHandler) AdminItemMatchHints(ctx context.Context, contentID string, libraryID *int) (AdminMatchHints, error) {
-	_, folderID, err := h.matchTarget(ctx, contentID, libraryID, "hints")
+	item, folderID, err := h.matchTarget(ctx, contentID, libraryID, "hints")
 	if err != nil {
 		return AdminMatchHints{}, err
 	}
 	if h.Groups == nil || folderID <= 0 {
 		return AdminMatchHints{}, nil
+	}
+	if item.Type == models.MediaTypePodcast {
+		title, err := h.Groups.PodcastScanTitle(ctx, folderID, contentID)
+		if err != nil {
+			return AdminMatchHints{}, apiError(http.StatusInternalServerError, "internal_error", "Failed to read the scanned title")
+		}
+		return AdminMatchHints{Title: title}, nil
 	}
 	group, err := h.Groups.GetForItem(ctx, folderID, contentID)
 	if err != nil {
@@ -178,9 +190,15 @@ func (h *AdminMatchHandler) ApplyAdminItemMatch(ctx context.Context, contentID s
 		return AdminMatchApplyResult{}, apiError(http.StatusBadRequest, "bad_request", "At least one provider ID is required")
 	}
 
-	_, folderID, err := h.matchTarget(ctx, contentID, req.LibraryID, "apply")
+	item, folderID, err := h.matchTarget(ctx, contentID, req.LibraryID, "apply")
 	if err != nil {
 		return AdminMatchApplyResult{}, err
+	}
+	if item.Type == models.MediaTypePodcast {
+		id, err := strconv.ParseInt(providerIDs[metadata.PodcastProviderID], 10, 64)
+		if err != nil || id <= 0 || len(providerIDs) != 1 {
+			return AdminMatchApplyResult{}, apiError(http.StatusBadRequest, "bad_request", "Select one iTunes podcast")
+		}
 	}
 	folderIDStr := ""
 	if folderID > 0 {
@@ -196,6 +214,9 @@ func (h *AdminMatchHandler) ApplyAdminItemMatch(ctx context.Context, contentID s
 	if err != nil {
 		if errors.Is(err, access.ErrMetadataCurationScope) {
 			return AdminMatchApplyResult{}, metadataCurationForbidden()
+		}
+		if item.Type == models.MediaTypePodcast && errors.Is(err, metadata.ErrMetadataNotFound) {
+			return AdminMatchApplyResult{}, apiError(http.StatusNotFound, "not_found", "Podcast match is unavailable")
 		}
 		slog.ErrorContext(ctx, "admin match: apply failed", "component", "api", "content_id", contentID, "error", err)
 		// Process may have written the item before it failed.

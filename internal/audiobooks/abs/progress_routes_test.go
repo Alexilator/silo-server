@@ -318,7 +318,7 @@ func TestPodcastEpisodePlaybackAndDownload(t *testing.T) {
 	dir := t.TempDir()
 	var files []*models.MediaFile
 	for i, id := range []string{"first", "second"} {
-		path := filepath.Join(dir, id+".mp3")
+		path := filepath.Join(dir, fmt.Sprintf("Disc 1 - %02d - %s.mp3", i+1, id))
 		if err := os.WriteFile(path, []byte(id), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -349,8 +349,11 @@ func TestPodcastEpisodePlaybackAndDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	if play.ID == "" || play.EpisodeID != "second" || play.LibraryItemID != "show" || play.MediaType != "podcast" || play.DisplayTitle != "second" ||
-		play.StartTime != 83 || len(play.AudioTracks) != 1 || play.AudioTracks[0].Metadata.Filename != "second.mp3" {
+		play.StartTime != 83 || len(play.AudioTracks) != 1 || play.AudioTracks[0].Metadata.Filename != "Disc 1 - 02 - second.mp3" {
 		t.Fatalf("unexpected episode session: %s", body)
+	}
+	if track := play.AudioTracks[0]; track.TrackNumFromFilename != nil || track.DiscNumFromFilename != nil {
+		t.Fatalf("podcast filename supplied track or disc number: %+v", track)
 	}
 	if episodes := play.LibraryItem.Media.Episodes; len(episodes) != 2 || episodes[0].ID != "first" || episodes[1].ID != "second" {
 		t.Fatalf("show detail lost catalog episode order: %s", body)

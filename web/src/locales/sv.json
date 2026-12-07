@@ -3687,6 +3687,12 @@
       "value": "Bara värden"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Sökterm"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

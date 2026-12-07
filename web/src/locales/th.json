@@ -3654,6 +3654,12 @@
       "value": "โฮสต์เท่านั้น"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "คำค้นหา"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

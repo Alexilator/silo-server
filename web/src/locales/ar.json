@@ -3801,6 +3801,12 @@
       "value": "المضيف فقط"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "عبارة البحث"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

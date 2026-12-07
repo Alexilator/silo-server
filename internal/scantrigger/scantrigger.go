@@ -436,7 +436,7 @@ func requireFileNotIgnored(ctx context.Context, path string, libraryRoots []stri
 //
 // The widening stops at the library root: a file directly under the root
 // keeps its exact-file scan so a flat library never turns one file event into
-// a full library scan. Audiobook, ebook, and manga files also keep the
+// a full library scan. Audiobook, podcast, ebook, and manga files also keep the
 // exact-file scan; their kinds group files differently and the video
 // replacement pattern does not apply to them.
 //
@@ -627,12 +627,10 @@ func ClassifyLibraryPath(targetPath, matchedRoot, folderType string) (string, er
 
 func supportsLibraryMediaFile(path, folderType string) bool {
 	switch {
-	case librarykind.IsAudiobook(folderType):
+	case librarykind.IsAudiobook(folderType), librarykind.IsPodcast(folderType):
 		return scanner.SupportsAudioFile(path)
 	case librarykind.IsEbook(folderType), librarykind.IsManga(folderType):
 		return scanner.SupportsEbookFile(path)
-	case librarykind.IsPodcast(folderType):
-		return false
 	default:
 		_, theme := themesongs.OwnerDirectory(path)
 		return scanner.SupportsVideoFile(path) || theme

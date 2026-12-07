@@ -109,6 +109,7 @@ type Executor struct {
 	realtime        *notifications.Hub
 	availability    *notifications.AvailabilityDetector
 	localSidecars   LocalSidecarChecker
+	matchPodcasts   func(context.Context, int, string) (int, error)
 	now             func() time.Time
 
 	// tvDrainSettleWindow overrides scopedTVDrainSettleWindow when > 0. Kept
@@ -160,6 +161,11 @@ func (e *Executor) SetLocalSidecarChecker(checker LocalSidecarChecker) {
 	}
 }
 
+// SetPodcastMatcher enriches published show rows after the scanner commits.
+func (e *Executor) SetPodcastMatcher(match func(context.Context, int, string) (int, error)) {
+	e.matchPodcasts = match
+}
+
 // IngestFolder runs the full ingest workflow for an entire library.
 func (e *Executor) IngestFolder(ctx context.Context, folder *models.MediaFolder) (*Result, error) {
 	return e.ingest(ctx, folder, scopeModeLibrary, "")
@@ -190,6 +196,13 @@ func ingestsUnlinked(ctx context.Context) bool {
 
 // IngestFile runs the full ingest workflow for one file path.
 func (e *Executor) IngestFile(ctx context.Context, folder *models.MediaFolder, filePath string) (*Result, error) {
+	if folder != nil && librarykind.IsPodcast(folder.Type) {
+		if !scanner.SupportsAudioFile(filePath) {
+			return nil, fmt.Errorf("unrecognized podcast audio extension: %s", filepath.Ext(filePath))
+		}
+		// The podcast scanner indexes the containing show and reports episode changes.
+		return e.IngestSubtree(ctx, folder, filePath)
+	}
 	return e.ingest(ctx, folder, scopeModeFile, filePath)
 }
 
@@ -368,6 +381,21 @@ func (e *Executor) ingest(ctx context.Context, folder *models.MediaFolder, mode 
 		}),
 	})
 	for _, scopePath := range matchScopes {
+		if librarykind.IsPodcast(folder.Type) {
+			if e.matchPodcasts != nil {
+				started := time.Now()
+				matched, err := e.matchPodcasts(scanCtx, folder.ID, scopePath)
+				result.MatchedFiles += matched
+				result.MatchDuration += time.Since(started)
+				if err != nil {
+					if scanCtx.Err() != nil {
+						return result, scanCtx.Err()
+					}
+					slog.WarnContext(scanCtx, "podcast directory unavailable after scan", "folder_id", folder.ID, "error", err)
+				}
+			}
+			continue
+		}
 		if !usesDedicatedEnrichment(folder.Type) {
 			matchStarted := time.Now()
 			matched, err := e.matcher.ProcessAllByFolderAndPathPrefix(scanCtx, folder.ID, scopePath, runStartedAt)

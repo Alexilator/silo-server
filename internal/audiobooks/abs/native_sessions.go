@@ -240,7 +240,7 @@ func (b *reportBudget) take(clientSessionID string) bool {
 // report after that starts a new play with its own id and history row. A
 // report never fails because of this: the client is playing whether or not
 // Silo shows it.
-func (h *Handler) trackReportedPlay(r *http.Request, a ctxAuth, access catalog.AccessFilter, sess localPlaybackSession, budget *reportBudget) bool {
+func (h *Handler) trackReportedPlay(r *http.Request, a ctxAuth, access catalog.AccessFilter, sess localPlaybackSession, item *models.MediaItem, budget *reportBudget) bool {
 	if h == nil || h.deps.PlaybackSessionStore == nil || sess.ID == "" || !sess.isLive(time.Now()) || !budget.take(sess.ID) {
 		return false
 	}
@@ -279,7 +279,7 @@ func (h *Handler) trackReportedPlay(r *http.Request, a ctxAuth, access catalog.A
 	fileID := files[0].ID
 	if !found {
 		report.MediaFileID = &fileID
-		report.Details = h.localSessionDetails(r, a, access, sess, files, nil)
+		report.Details = h.localSessionDetails(r, a, access, sess, files, item)
 		if state, err = h.deps.PlaybackSessionStore.StartReportedPlay(ctx, report, uuid.NewString(), maxReportedPlaysPerAccount); err != nil {
 			slog.WarnContext(ctx, "abs local session sync: start reported play failed", "component", "audiobooks",
 				"library_item_id", sess.LibraryItemID, "error", err)

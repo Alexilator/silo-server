@@ -3753,6 +3753,12 @@
       "value": "Iba hostiteľ"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Hľadaný výraz"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

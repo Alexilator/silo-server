@@ -3695,6 +3695,12 @@
       "value": "Nur Gastgeber"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Suchbegriff"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

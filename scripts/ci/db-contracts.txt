@@ -69,6 +69,7 @@
 ./internal/audiobooks TestABSPodcastLibraryStatsDB
 ./internal/audiobooks TestABSPodcastSearchDB
 ./internal/audiobooks TestABSPodcastOfflineResumeDB
+./internal/audiobooks TestABSMatchedPodcastDB
 ./internal/audiobooks TestABSReaderScanEventsDB
 ./internal/audiobooks TestABSCollectionStoreDB
 ./internal/audiobooks TestABSPlaylistStoreDB
@@ -125,6 +126,8 @@
 ./internal/catalogseed TestImportedEpisodesAreVisibleAndMatchedDB
 ./internal/catalogseed TestImportSkipsProviderIDTakenConcurrentlyDB
 ./internal/metadata TestIdentify_SeasonEpisodeLocksFollowTheShow
+./internal/metadata TestPodcastShowMatchingDB
+./internal/metadata TestPodcastProviderCanBeDisabledDB
 ./internal/metadata TestIdentify_SeasonEpisodeLocksClearOnEveryCorrectionPath
 ./internal/metadata TestResetToProvider_SeasonAndEpisodeRows
 ./internal/metadata TestResetToProvider_ItemRowClearsStoredLocks
@@ -348,6 +351,7 @@
 # a scan counts only the episodes it indexed, and a stale scan leaves an episode
 # another scan found new present and one it found removed missing.
 ./internal/scanner TestScanSubtreeIndexesPodcastShowFolders
+./internal/scanner TestPodcastRescanPreservesDirectoryMatchDB
 ./internal/scanner TestScanSubtreeReconcilesOnlyTheScannedPodcastShow
 ./internal/scanner TestPodcastShowScanLeavesANestedLibraryRootAlone
 ./internal/scanner TestOuterRootIgnoreFileExcludesAShowInANestedLibraryRoot

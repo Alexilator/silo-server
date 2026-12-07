@@ -780,7 +780,9 @@ const (
 // looks the book up again through its providers on the item it already has.
 // Other types and modes pass through.
 func bookRefreshMode(itemType string, mode ItemRefreshMode) ItemRefreshMode {
-	if mode == ItemRefreshModeComplete && (itemType == itemTypeAudiobook || itemType == itemTypeEbook) {
+	// A podcast also finds its show through its linked files. Keep those
+	// links, including the episode IDs clients use for listening progress.
+	if mode == ItemRefreshModeComplete && (itemType == itemTypeAudiobook || itemType == itemTypeEbook || itemType == models.MediaTypePodcast) {
 		return ItemRefreshModeReset
 	}
 	return mode

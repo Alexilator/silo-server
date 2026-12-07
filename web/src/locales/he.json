@@ -3711,6 +3711,12 @@
       "value": "מארח בלבד"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "מונח חיפוש"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

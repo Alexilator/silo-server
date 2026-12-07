@@ -31,6 +31,15 @@ clean against the new release.
   the `libraryItemId`; playback, listening history and resume use the `episodeId`. A phone can
   download an existing track with the account's download permission and sync its position after
   listening offline. Playing, finishing or resetting one episode leaves the others alone.
+- With the `itunes-podcast` provider enabled for the library, a scan searches Apple for
+  each unmatched show's scanned title and uses the first result, as in Audiobookshelf's
+  [Quick Match](https://github.com/advplyr/audiobookshelf/blob/v2.38.0/server/scanner/Scanner.js#L81-L104).
+  In Silo Web, open the show's menu and choose **Match Item** to search by another term
+  or choose a different result. Refresh uses the saved collection ID. Browse, local search
+  and item detail use the saved metadata; the show ID and episode IDs stay the same.
+- `GET /api/search/podcast?term=...&country=...` searches Apple's directory. `country`
+  defaults to `us`. Library search searches only the caller's local catalog. Profiles
+  without explicit-content access do not see explicit directory results or explicit matched shows.
 - The listener does not subscribe to feeds, fetch episodes onto the server or modify source
   files. Public shares and catalog edits remain audiobook-only.
 
@@ -185,7 +194,19 @@ python3 -I scripts/abscompat/absdiff.py --real <ref-url> --silo <silo-abs-url> \
 For `ebooks.json` add `--library Ebooks --root /ebooks`; for `podcasts.json` add
 `--library Podcasts --root /podcasts`. Use a separate output directory and fresh test account
 for each run. These specs compare the SHA-256 of downloaded bytes, including the second episode,
-so two responses of the same length can still fail the comparison.
+so two responses of the same length can still fail the comparison. Use the same `ffprobe`
+version on both servers: different versions can report different MP3 durations for identical bytes.
+
+To check podcast matching, enable `itunes-podcast` on Silo and scan *Field Notes*. Check the
+saved collection against the first directory result. In Silo Web’s **Match Item**, select a
+different result and apply the same collection on the reference. Record the show ID, episode
+IDs and resume positions. Run a complete item refresh and a full library refresh on Silo.
+Check those IDs and positions, search the local library by the selected publisher and collection
+ID, then run `podcasts.json` against the matched show.
+
+Add a local MP3 whose filename sorts before the existing episodes. Submit its path to
+`POST /api/v2/scan`. Check that it gets a new episode ID, serves its own bytes, and leaves
+the selected collection and the earlier episodes' IDs and resume positions intact.
 
 `<dir>/report.md` lists each call with status codes and its open differences: missing and extra
 keys, type differences, value differences, list length and order, headers. `<dir>/<call>.json`

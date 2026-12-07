@@ -3720,6 +3720,12 @@
       "value": "Només l’amfitrió"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Terme de cerca"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

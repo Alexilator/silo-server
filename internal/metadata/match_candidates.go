@@ -25,6 +25,7 @@ import (
 // share the same TMDB/TVDB/IMDB IDs are collapsed into a single candidate.
 type MatchCandidate struct {
 	Title           string            `json:"title"`
+	Publisher       string            `json:"publisher,omitempty" doc:"Publisher of a podcast show, as listed by the directory."`
 	OriginalTitle   string            `json:"original_title,omitempty"`
 	TitleAliases    []TitleAlias      `json:"aliases,omitempty"`
 	TitleLanguage   string            `json:"title_language,omitempty" doc:"Language of the title as the provider reports it, usually ISO 639-1"`
@@ -541,6 +542,20 @@ func candidateDetailScore(candidate MatchCandidate) int {
 // normalizes the results into MatchCandidates. Plugin-prefixed image URLs
 // (e.g. "metadb://...") are resolved to presigned HTTP URLs before returning.
 func (s *MetadataService) SearchAndNormalize(ctx context.Context, query SearchQuery, folderID int) ([]MatchCandidate, error) {
+	if query.ContentType == models.MediaTypePodcast {
+		shows, err := s.SearchPodcastDirectory(ctx, folderID, query.Title, "")
+		candidates := make([]MatchCandidate, 0, len(shows))
+		for _, show := range shows {
+			candidate := MatchCandidate{Title: show.Title, Publisher: show.ArtistName, Overview: show.DescriptionPlain,
+				ContentType: models.MediaTypePodcast, Sources: []string{"iTunes"},
+				ProviderIDs: map[string]string{PodcastProviderID: strconv.FormatInt(show.ID, 10)}}
+			if show.Cover != nil {
+				candidate.ImageURL = *show.Cover
+			}
+			candidates = append(candidates, candidate)
+		}
+		return candidates, err
+	}
 	if strings.TrimSpace(query.Language) == "" {
 		query.Language = s.resolveFolderLanguage(ctx, folderID)
 	}

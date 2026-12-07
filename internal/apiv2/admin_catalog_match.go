@@ -24,7 +24,7 @@ type AdminMatchHints struct {
 }
 type AdminMatchHintsOutput struct{ Body AdminMatchHints }
 type AdminMatchSearchBody struct {
-	Title       string            `json:"title,omitempty" maxLength:"2000"`
+	Title       string            `json:"title,omitempty" maxLength:"2000" doc:"Search term. Podcasts search only this field and preserve Apple directory order."`
 	Year        int               `json:"year,omitzero"`
 	ImdbID      string            `json:"imdb_id,omitempty" maxLength:"512"`
 	TmdbID      string            `json:"tmdb_id,omitempty" maxLength:"512"`

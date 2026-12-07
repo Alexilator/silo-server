@@ -3711,6 +3711,12 @@
       "value": "\u200F\u202EHost only\u202C"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ESearch Term\u202C"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

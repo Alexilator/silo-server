@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,11 +44,13 @@ func (f *absReaderFixture) AuthenticateAPIKey(_ context.Context, key string) (ab
 }
 
 func (f *absReaderFixture) ResolveABSAccess(_ context.Context, _ string, profile string) (catalog.AccessFilter, error) {
-	libs := []int{f.podcasts}
+	filter := catalog.AccessFilter{UserID: f.account, ProfileID: profile, AllowedLibraryIDs: []int{f.podcasts}}
 	if profile == f.profile {
-		libs = append(libs, f.ebooks)
+		filter.AllowedLibraryIDs = append(filter.AllowedLibraryIDs, f.ebooks)
+	} else {
+		filter.MaxAdvisoryAge = 12
 	}
-	return catalog.AccessFilter{UserID: f.account, ProfileID: profile, AllowedLibraryIDs: libs}, nil
+	return filter, nil
 }
 
 func (f *absReaderFixture) ResolveABSOwnerAccess(ctx context.Context, uid, profile string) (catalog.AccessFilter, bool, error) {
@@ -315,6 +318,9 @@ const podcastFixtureSize = int64(len("Arrival.mp3") + len("Departure.mp3"))
 func TestABSPodcastLibraryStatsDB(t *testing.T) {
 	f := newABSReaderFixture(t)
 	library := "/api/libraries/" + strconv.Itoa(f.podcasts)
+	if _, err := f.pool.Exec(t.Context(), `UPDATE media_items SET genres=ARRAY['Art','Science'] WHERE content_id=$1`, f.show); err != nil {
+		t.Fatal(err)
+	}
 	var picker struct {
 		Libraries []struct {
 			MediaType string
@@ -342,6 +348,14 @@ func TestABSPodcastLibraryStatsDB(t *testing.T) {
 		AuthorsWithCount json.RawMessage `json:"authorsWithCount"`
 	}
 	f.get(t, library+"/stats", &stats)
+	if !slices.Equal(stats.GenresWithCount, []abs.StatsGenre{{Genre: "Science", Count: 1}, {Genre: "Art", Count: 1}}) {
+		t.Fatalf("genres with equal counts: %+v", stats.GenresWithCount)
+	}
+	var search struct{ Genres []struct{ Name string } }
+	f.get(t, library+"/search?q=%25", &search)
+	if len(search.Genres) != 2 || search.Genres[0].Name != "Science" || search.Genres[1].Name != "Art" {
+		t.Fatalf("genre search with equal counts: %+v", search.Genres)
+	}
 	if stats.TotalItems != 1 || stats.NumAudioTracks != 2 || stats.TotalDuration != 900 || stats.TotalSize != totals.TotalSize ||
 		len(stats.LongestItems) != 1 || stats.LongestItems[0] != (abs.StatsItemLength{ID: f.show, Title: "Field Notes", Duration: 900}) ||
 		len(stats.LargestItems) != 1 || stats.LargestItems[0] != (abs.StatsItemSize{ID: f.show, Title: "Field Notes", Size: totals.TotalSize}) ||
@@ -400,10 +414,13 @@ func TestABSPodcastOfflineResumeDB(t *testing.T) {
 	old := time.Now().Add(-time.Hour).UnixMilli()
 	upload := fmt.Sprintf(`{"sessions":[
 		{"id":%q,"libraryItemId":%q,"episodeId":%q,"currentTime":37,"timeListening":4,"updatedAt":%d},
-		{"id":%q,"libraryItemId":%q,"episodeId":%q,"displayTitle":"Departure","currentTime":83,"timeListening":8,"updatedAt":%d}]}`,
+		{"id":%q,"libraryItemId":%q,"episodeId":%q,"displayTitle":"Departure","displayAuthor":"On the phone","currentTime":83,"timeListening":8,"updatedAt":%d}]}`,
 		f.unique+"-s1", f.show, first, old, f.unique+"-s2", f.show, second, old+1)
 	for range 2 {
 		f.request(t, "sa_reader", http.MethodPost, "/api/session/local-all", upload, http.StatusOK)
+	}
+	if _, err := f.pool.Exec(t.Context(), `UPDATE media_items SET title='Renamed show', poster_path='cover.jpg' WHERE content_id=$1`, f.show); err != nil {
+		t.Fatal(err)
 	}
 	progress := "/api/me/progress/" + f.show + "/"
 	for ep, want := range map[string]float64{first: 37, second: 83} {
@@ -415,15 +432,18 @@ func TestABSPodcastOfflineResumeDB(t *testing.T) {
 		f.request(t, "sa_other", http.MethodGet, progress+ep, "", http.StatusNotFound)
 		var history struct {
 			Total    int
-			Sessions []struct{ EpisodeID, DisplayTitle, DisplayAuthor string }
+			Sessions []struct {
+				EpisodeID, DisplayTitle, DisplayAuthor string
+				CoverPath                              *string
+			}
 		}
 		f.get(t, "/api/me/item/listening-sessions/"+f.show+"/"+ep, &history)
-		title := "Field Notes"
+		title, author := "Field Notes", "Ada Lab"
 		if ep == second {
-			title = "Departure"
+			title, author = "Departure", "On the phone"
 		}
 		if history.Total != 1 || len(history.Sessions) != 1 || history.Sessions[0].EpisodeID != ep ||
-			history.Sessions[0].DisplayTitle != title || history.Sessions[0].DisplayAuthor != "Ada Lab" {
+			history.Sessions[0].DisplayTitle != title || history.Sessions[0].DisplayAuthor != author || history.Sessions[0].CoverPath != nil {
 			t.Fatalf("episode history after duplicate upload: %+v", history)
 		}
 	}
@@ -448,6 +468,108 @@ func TestABSPodcastOfflineResumeDB(t *testing.T) {
 	f.get(t, progress+second, &p)
 	if p["isFinished"] != true {
 		t.Fatalf("replayed upload reopened finished episode: %+v", p)
+	}
+}
+
+func TestABSMatchedPodcastDB(t *testing.T) {
+	f := newABSReaderFixture(t)
+	ctx := t.Context()
+	item := "/api/items/" + f.show
+	library := "/api/libraries/" + strconv.Itoa(f.podcasts)
+	episode := f.show + "-Departure"
+	progress := "/api/me/progress/" + f.show + "/"
+	f.request(t, "sa_reader", http.MethodPatch, progress+episode, `{"currentTime":47}`, http.StatusOK)
+	f.request(t, "sa_reader", http.MethodPatch, progress+f.show+"-Arrival", `{"currentTime":18}`, http.StatusOK)
+	f.request(t, "sa_other", http.MethodGet, item, "", http.StatusOK)
+	if _, err := f.pool.Exec(ctx, `WITH saved AS (
+		INSERT INTO podcast_show_matches(content_id,itunes_id,details) VALUES ($1,42,
+		  '{"artistId":8,"feedUrl":"https://example.org/feed","cover":"https://example.org/show.jpg","explicit":true}')
+		RETURNING content_id)
+		UPDATE media_items SET title='Selected show', studios=ARRAY['New publisher'], overview='Saved description'
+		FROM saved WHERE media_items.content_id=saved.content_id`, f.show); err != nil {
+		t.Fatal(err)
+	}
+	type showItem struct {
+		ID        string
+		IsMissing bool
+		Media     struct {
+			Metadata struct {
+				Title, Author, Description, ItunesID, ItunesArtistID, FeedURL, ImageURL string
+				Explicit                                                                bool
+			}
+			NumEpisodes int
+		}
+	}
+	check := func(item showItem) {
+		t.Helper()
+		m := item.Media.Metadata
+		if item.ID != f.show || m.Title != "Selected show" || m.Author != "New publisher" || m.Description != "Saved description" ||
+			m.ItunesID != "42" || m.ItunesArtistID != "8" || m.FeedURL != "https://example.org/feed" ||
+			m.ImageURL != "https://example.org/show.jpg" || !m.Explicit {
+			t.Fatalf("saved show metadata: %+v", item)
+		}
+	}
+	var browse struct{ Results []showItem }
+	f.get(t, library+"/items?minified=1", &browse)
+	if len(browse.Results) != 1 {
+		t.Fatalf("browse: %+v", browse)
+	}
+	check(browse.Results[0])
+	var search struct {
+		Podcast []struct{ LibraryItem showItem }
+	}
+	for _, q := range []string{"Selected", "publisher", "42"} {
+		f.get(t, library+"/search?q="+q, &search)
+		if len(search.Podcast) != 1 {
+			t.Fatalf("search %q: %+v", q, search)
+		}
+		check(search.Podcast[0].LibraryItem)
+	}
+	var detail showItem
+	f.get(t, item+"?expanded=1", &detail)
+	check(detail)
+	if detail.Media.NumEpisodes != 2 {
+		t.Fatalf("matched show lost local episodes: %+v", detail)
+	}
+	var play struct {
+		LibraryItemID, EpisodeID, DisplayAuthor, DisplayTitle string
+		AudioTracks                                           []abs.AudioTrack
+		StartTime                                             float64
+	}
+	rec := f.request(t, "sa_reader", http.MethodPost, item+"/play/"+episode, `{"forceDirectPlay":true}`, http.StatusOK)
+	if err := json.Unmarshal(rec.Body.Bytes(), &play); err != nil {
+		t.Fatal(err)
+	}
+	if play.LibraryItemID != f.show || play.EpisodeID != episode || play.DisplayTitle != "Departure" ||
+		play.DisplayAuthor != "New publisher" || play.StartTime != 47 || len(play.AudioTracks) != 1 {
+		t.Fatalf("play after matching: %+v", play)
+	}
+	track := play.AudioTracks[0].ContentURL
+	if got := f.request(t, "sa_reader", http.MethodGet, track, "", http.StatusOK).Body.String(); got != "Departure.mp3" {
+		t.Fatalf("episode bytes = %q", got)
+	}
+	var arrival struct{ CurrentTime float64 }
+	f.get(t, progress+f.show+"-Arrival", &arrival)
+	if arrival.CurrentTime != 18 {
+		t.Fatalf("other episode resumed at %v", arrival.CurrentTime)
+	}
+	for _, path := range []string{item, track, track + "/download"} {
+		f.request(t, "sa_other", http.MethodGet, path, "", http.StatusNotFound)
+	}
+	f.request(t, "sa_other", http.MethodPost, item+"/play/"+episode, `{}`, http.StatusNotFound)
+	rec = f.request(t, "sa_other", http.MethodGet, library+"/search?q=publisher", "", http.StatusOK)
+	if err := json.Unmarshal(rec.Body.Bytes(), &search); err != nil || len(search.Podcast) != 0 {
+		t.Fatalf("restricted search: %s (%v)", rec.Body, err)
+	}
+	// A show can outlive its last accessible track during the missing-file grace period.
+	if _, err := f.pool.Exec(ctx, `UPDATE media_files SET missing_since=now() WHERE content_id=$1`, f.show); err != nil {
+		t.Fatal(err)
+	}
+	detail = showItem{}
+	f.get(t, item+"?expanded=1", &detail)
+	check(detail)
+	if !detail.IsMissing || detail.Media.NumEpisodes != 0 {
+		t.Fatalf("matched show without files: %+v", detail)
 	}
 }
 

@@ -3654,6 +3654,12 @@
       "value": "Hanya host"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Kata kunci pencarian"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

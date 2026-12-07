@@ -3654,6 +3654,12 @@
       "value": "Hos sahaja"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Istilah carian"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

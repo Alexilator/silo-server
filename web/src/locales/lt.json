@@ -3769,6 +3769,12 @@
       "value": "Tik organizatorius"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Paieškos frazė"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

@@ -1,18 +1,22 @@
 package abs
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/net/html"
 
+	"github.com/Silo-Server/silo-server/internal/logredact"
 	"github.com/Silo-Server/silo-server/internal/models"
 )
 
@@ -295,11 +299,67 @@ func (h *Handler) handlePodcastItemRoute(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// handleSearchPodcast — GET /api/search/podcast. Silo queries no podcast
-// directory, so a valid search finds nothing.
+// PodcastDirectory searches the remote directory; MediaStore.SearchPodcasts
+// searches the viewer's scanned library. Neither follows a feed URL.
+type PodcastDirectory interface {
+	PodcastDirectoryEnabled(context.Context) (bool, error)
+	SearchPodcastDirectory(ctx context.Context, folderID int, term, country string) ([]models.PodcastShow, error)
+}
+
+func (h *Handler) directoryShows(w http.ResponseWriter, r *http.Request, term, country string) ([]models.PodcastShow, bool) {
+	if h.deps.PodcastDirectory == nil {
+		return nil, true
+	}
+	a, ok := absAuthFrom(r)
+	if !ok {
+		writeABSStatus(w, http.StatusUnauthorized)
+		return nil, false
+	}
+	access, ok := h.requireAccess(w, r, a)
+	if !ok {
+		return nil, false
+	}
+	shows, err := h.deps.PodcastDirectory.SearchPodcastDirectory(r.Context(), 0, term, country)
+	if err != nil {
+		slog.WarnContext(r.Context(), "abs podcast directory search failed", "error", logredact.SanitizeURLError(err))
+		return nil, true
+	}
+	if access.Active() {
+		shows = slices.DeleteFunc(shows, func(show models.PodcastShow) bool { return show.Explicit })
+	}
+	return shows, true
+}
+
+// handleSearchPodcast — GET /api/search/podcast.
 func (h *Handler) handleSearchPodcast(w http.ResponseWriter, r *http.Request) {
-	if _, ok := queryParamString(w, r, "term", true); !ok {
+	term, ok := queryParamString(w, r, "term", true)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, []any{})
+	country, ok := queryParamString(w, r, "country", false)
+	if !ok {
+		return
+	}
+	if term == "" {
+		writeJSON(w, http.StatusOK, nil)
+		return
+	}
+	shows, ok := h.directoryShows(w, r, term, cmp.Or(country, "us"))
+	if !ok {
+		return
+	}
+	type hit struct {
+		models.PodcastShow
+		Description string `json:"description"`
+	}
+	out := make([]hit, 0, len(shows))
+	for _, show := range shows {
+		description := descriptionText.Replace(show.DescriptionPlain)
+		if show.DescriptionHTML != "" {
+			description = sanitizeDescription(show.DescriptionHTML)
+			show.DescriptionPlain = stripAllTags(show.DescriptionHTML)
+		}
+		out = append(out, hit{show, description})
+	}
+	writeJSON(w, http.StatusOK, out)
 }

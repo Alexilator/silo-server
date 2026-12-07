@@ -88,6 +88,29 @@ var AudioMetaTagSources = []AudioMetaTagSource{
 	{Key: "tagMusicBrainzArtistId", Sources: []string{"musicbrainz artist id", "musicbrainz_artistid"}},
 }
 
+// PodcastShow is an Apple directory record. Its collection ID never identifies
+// local files, episodes, or listening progress.
+type PodcastShow struct {
+	ID int64 `json:"id"`
+	// Directory responses sanitize the source markup. Saved matches keep only plain text.
+	DescriptionHTML string `json:"-"`
+	PodcastShowDetails
+}
+
+type PodcastShowDetails struct {
+	Title            string   `json:"title"`
+	ArtistID         *int64   `json:"artistId"`
+	ArtistName       string   `json:"artistName,omitempty"`
+	DescriptionPlain string   `json:"descriptionPlain"`
+	ReleaseDate      string   `json:"releaseDate,omitempty"`
+	Genres           []string `json:"genres"`
+	Cover            *string  `json:"cover"`
+	FeedURL          string   `json:"feedUrl,omitempty"`
+	PageURL          string   `json:"pageUrl,omitempty"`
+	Explicit         bool     `json:"explicit"`
+	TrackCount       *int32   `json:"trackCount,omitempty"`
+}
+
 // AudiobookFileStats summarizes an audiobook's active files for protocol
 // adapters. It is a transient overlay loaded with a listing, never stored.
 type AudiobookFileStats struct {
@@ -101,6 +124,7 @@ type AudiobookFileStats struct {
 	EbookFormat string
 	// PodcastFileDetails holds the first accessible episode's show-level tags.
 	PodcastFileDetails *AudioFileDetails
+	PodcastMatch       *PodcastShow
 	// NumFiles counts the book's audio files and Size sums their bytes.
 	NumFiles int
 	Size     int64

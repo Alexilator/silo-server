@@ -100,6 +100,8 @@ export default function MatchItemDialog({
   const nextProviderIdInputId = useRef(1);
   const [selectedCandidate, setSelectedCandidate] = useState<MatchCandidate | null>(null);
   const isSeries = item.type === "series";
+  const isPodcast = item.type === "podcast";
+  const titleLabel = t(isPodcast ? "shell.searchIntent.term" : "web.item.dialog.fieldTitle");
   const showVideoExternalIds = isVideoMatchType(item.type);
   const needsItemDetail = open && item.versions === undefined;
   const { data: enrichedItem, isLoading: enrichedItemLoading } = useCatalogItemDetail(
@@ -170,7 +172,8 @@ export default function MatchItemDialog({
 
   const searchMutation = useSearchItemMatchCandidates(item.content_id);
   const applyMutation = useApplyItemMatch();
-  const searchDisabled = searchMutation.isPending || searchBlocked || hintsLoading;
+  const searchDisabled =
+    searchMutation.isPending || searchBlocked || hintsLoading || (isPodcast && !title.trim());
 
   // Results found under another library's settings do not apply to this one,
   // e.g. after a split left the item in a single library.
@@ -194,6 +197,10 @@ export default function MatchItemDialog({
   const handleSearch = useCallback(() => {
     setSelectedCandidate(null);
     setSearchedScope(searchScope);
+    if (isPodcast) {
+      searchMutation.mutate({ title: title.trim(), library_id: libraryId });
+      return;
+    }
     const normalizedYear = year.trim();
     const parsedYear = normalizedYear === "" ? undefined : Number.parseInt(normalizedYear, 10);
     const request: ItemMatchSearchRequest = {
@@ -216,6 +223,7 @@ export default function MatchItemDialog({
     year,
     libraryId,
     searchScope,
+    isPodcast,
     showVideoExternalIds,
     imdbId,
     tmdbId,
@@ -333,24 +341,26 @@ export default function MatchItemDialog({
           >
             <div className="grid shrink-0 grid-cols-2 gap-3">
               <div className="col-span-2">
-                <Label htmlFor="match-title">{t("web.item.dialog.fieldTitle")}</Label>
+                <Label htmlFor="match-title">{titleLabel}</Label>
                 <Input
                   id="match-title"
                   value={title}
                   onChange={editField(setTitle)}
-                  placeholder={t("web.item.dialog.fieldTitle")}
+                  placeholder={titleLabel}
                 />
               </div>
-              <div>
-                <Label htmlFor="match-year">{t("web.item.dialog.fieldYear")}</Label>
-                <Input
-                  id="match-year"
-                  value={year}
-                  onChange={editField(setYear)}
-                  placeholder={t("web.item.dialog.fieldYear")}
-                  type="number"
-                />
-              </div>
+              {!isPodcast && (
+                <div>
+                  <Label htmlFor="match-year">{t("web.item.dialog.fieldYear")}</Label>
+                  <Input
+                    id="match-year"
+                    value={year}
+                    onChange={editField(setYear)}
+                    placeholder={t("web.item.dialog.fieldYear")}
+                    type="number"
+                  />
+                </div>
+              )}
               {showVideoExternalIds ? (
                 <>
                   <div>
@@ -381,7 +391,7 @@ export default function MatchItemDialog({
                     />
                   </div>
                 </>
-              ) : (
+              ) : !isPodcast ? (
                 <div className="col-span-2 space-y-2">
                   <Label>{t("web.item.match.providerIds")}</Label>
                   {providerIdInputs.map((entry, index) => (
@@ -427,7 +437,7 @@ export default function MatchItemDialog({
                     <Plus className="h-4 w-4" />
                   </Button>
                 </div>
-              )}
+              ) : null}
             </div>
 
             {needsLibraryPick && (
@@ -504,6 +514,11 @@ export default function MatchItemDialog({
                         )}
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-sm font-medium">{displayTitle}</div>
+                          {candidate.publisher && (
+                            <div className="text-muted-foreground text-sm">
+                              {candidate.publisher}
+                            </div>
+                          )}
                           {matchedFallbackTitle ? (
                             <div className="text-muted-foreground truncate text-xs">
                               {t("web.item.match.nativeTitle", { title: candidate.title })}

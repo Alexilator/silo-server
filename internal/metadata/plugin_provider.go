@@ -224,6 +224,7 @@ func (p *PluginProvider) Search(ctx context.Context, query SearchQuery) ([]Searc
 		Year:        int32(query.Year),
 		ProviderIds: providerIDs,
 		Language:    query.Language,
+		Country:     query.Country,
 	})
 	if err != nil {
 		return nil, err
@@ -231,7 +232,9 @@ func (p *PluginProvider) Search(ctx context.Context, query SearchQuery) ([]Searc
 
 	results := make([]SearchResult, 0, len(response.GetResults()))
 	for _, result := range response.GetResults() {
+		image := p.remoteArtwork(ctx, result.GetImageUrl())
 		results = append(results, SearchResult{
+			Podcast:          podcastFromPlugin(result.GetPodcast(), result.GetProviderId(), result.GetTitle(), result.GetOverview(), image),
 			Name:             result.GetTitle(),
 			OriginalTitle:    result.GetOriginalTitle(),
 			TitleAliases:     titleAliasesFromPlugin(result.GetTitleAliases(), p.Slug()),
@@ -240,7 +243,7 @@ func (p *PluginProvider) Search(ctx context.Context, query SearchQuery) ([]Searc
 			OriginalLanguage: result.GetOriginalLanguage(),
 			Year:             int(result.GetYear()),
 			ProviderIDs:      p.searchResultProviderIDs(query.ContentType, result),
-			ImageURL:         p.remoteArtwork(ctx, result.GetImageUrl()),
+			ImageURL:         image,
 			Overview:         result.GetOverview(),
 			Provider:         p.Slug(),
 		})
@@ -290,7 +293,9 @@ func (p *PluginProvider) GetMetadata(ctx context.Context, req MetadataRequest) (
 	}
 	resultIDs, workClaims := splitPluginWorkClaims(p.capabilityID, req.ContentType, mergePluginProviderIDs(p.capabilityID, response.GetItem().GetProviderId(), response.GetItem().GetProviderIds()), response.GetItem().GetMetadata())
 
+	poster := p.remoteArtwork(ctx, response.GetItem().GetPosterPath())
 	return &MetadataResult{
+		Podcast:              podcastFromPlugin(response.GetItem().GetPodcast(), response.GetItem().GetProviderId(), response.GetItem().GetTitle(), response.GetItem().GetOverview(), poster),
 		HasMetadata:          true,
 		ProviderIDs:          resultIDs,
 		WorkClaims:           workClaims,
@@ -320,7 +325,7 @@ func (p *PluginProvider) GetMetadata(ctx context.Context, req MetadataRequest) (
 		RatingSources:        ratingSourcesFromStruct(response.GetItem().GetRatings(), p.Slug(), p.declaredRatingSources),
 		People:               p.peopleFromRecords(ctx, response.GetItem().GetPeople()),
 		Videos:               videosFromRecords(p.Slug(), response.GetItem().GetVideos()),
-		PosterPath:           p.remoteArtwork(ctx, response.GetItem().GetPosterPath()),
+		PosterPath:           poster,
 		PosterThumbhash:      response.GetItem().GetPosterThumbhash(),
 		BackdropPath:         p.remoteArtwork(ctx, response.GetItem().GetBackdropPath()),
 		ShowStatus:           response.GetItem().GetStatus(),

@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Silo-Server/silo-server/internal/audiobooks/abs"
 	"github.com/Silo-Server/silo-server/internal/catalog"
@@ -31,7 +32,10 @@ func podcastSearchMatch(column, param string) string {
 		ELSE ` + column + ` END) ILIKE '%' || ` + param + ` || '%' ESCAPE ''`
 }
 
-// SearchPodcasts matches the show's title, author or tagged iTunes ID.
+// ABS's SQLite genre counts return equal counts in descending binary name order.
+const podcastGenreTieOrder = `g.genre COLLATE "C" DESC`
+
+// SearchPodcasts matches the show's title, author or iTunes ID.
 // As on the detail route, tag-only shows use the first accessible track.
 func (s *ABSMediaStore) SearchPodcasts(ctx context.Context, libraryID int64, term string, limit int, access catalog.AccessFilter) ([]*models.MediaItem, error) {
 	args := []any{term, int(libraryID), limit, models.PersonKindAuthor}
@@ -42,11 +46,13 @@ func (s *ABSMediaStore) SearchPodcasts(ctx context.Context, libraryID int64, ter
 		folder += ` AND ` + ceiling
 	}
 	author := `COALESCE(
+		CASE WHEN pm.content_id IS NOT NULL THEN NULLIF(mi.studios[1], '') END,
 		(SELECT string_agg(p.name, ', ' ORDER BY ip.sort_order, p.name)
 		 FROM item_people ip JOIN people p ON p.id = ip.person_id WHERE ip.content_id = mi.content_id AND ip.kind = $4),
 		track.tags->>'albumartist', track.tags->>'album_artist', track.tags->>'tpe2',
 		track.tags->>'artist', track.tags->>'tpe1', track.tags->>'tp1')`
 	return s.listAudiobookIDs(ctx, `SELECT mi.content_id FROM media_items mi
+		LEFT JOIN podcast_show_matches pm ON pm.content_id = mi.content_id
 		LEFT JOIN LATERAL (
 			SELECT f.audio_details->'tags' AS tags FROM media_files f
 			JOIN episodes e ON e.content_id = f.episode_id AND e.series_id = f.content_id
@@ -54,7 +60,7 @@ func (s *ABSMediaStore) SearchPodcasts(ctx context.Context, libraryID int64, ter
 			ORDER BY f.id LIMIT 1
 		) track ON true
 		WHERE `+scope+` AND (`+podcastSearchMatch("mi.title", "$1")+` OR `+podcastSearchMatch(author, "$1")+`
-			OR track.tags->>'itunes-id' ILIKE '%' || $1 || '%' ESCAPE '')
+			OR COALESCE(pm.itunes_id::text, track.tags->>'itunes-id') ILIKE '%' || $1 || '%' ESCAPE '')
 		ORDER BY mi.created_at, mi.content_id LIMIT $3`, args, access, libraryID)
 }
 
@@ -82,9 +88,11 @@ func (s *ABSMediaStore) hydratePodcastSummaries(ctx context.Context, items []*mo
 		       MAX(COALESCE(track.file_modified_at, e.created_at)) AS newest, MAX(track.scanned_at) AS scanned
 		FROM episodes e JOIN LATERAL (`+podcastEpisodeFileSQL(folder, access)+`) track ON true
 		WHERE e.series_id = ANY($1) GROUP BY e.series_id)
-		SELECT s.series_id, s.episodes, s.duration, s.size, s.oldest, s.newest, s.scanned,
-		       f.media_folder_id, COALESCE(f.observed_root_path, ''), f.audio_details
-		FROM shows s JOIN media_files f ON f.id = s.first_id`, args...)
+		SELECT requested.id, COALESCE(s.episodes,0), COALESCE(s.duration,0), COALESCE(s.size,0), s.oldest, s.newest, s.scanned,
+		       COALESCE(f.media_folder_id,0), COALESCE(f.observed_root_path, ''), f.audio_details, COALESCE(m.itunes_id,0), m.details
+		FROM unnest($1::text[]) AS requested(id)
+		LEFT JOIN shows s ON s.series_id = requested.id LEFT JOIN media_files f ON f.id = s.first_id
+		LEFT JOIN podcast_show_matches m ON m.content_id = requested.id`, args...)
 	if err != nil {
 		return err
 	}
@@ -93,9 +101,16 @@ func (s *ABSMediaStore) hydratePodcastSummaries(ctx context.Context, items []*mo
 		var id string
 		var duration float64
 		var stats models.AudiobookFileStats
-		if err := rows.Scan(&id, &stats.NumFiles, &duration, &stats.Size, &stats.OldestModifiedAt, &stats.NewestModifiedAt,
-			&stats.ScannedAt, &stats.MediaFolderID, &stats.RootPath, &stats.PodcastFileDetails); err != nil {
+		var oldest, newest, scanned pgtype.Timestamptz
+		var collectionID int64
+		var details *models.PodcastShowDetails
+		if err := rows.Scan(&id, &stats.NumFiles, &duration, &stats.Size, &oldest, &newest,
+			&scanned, &stats.MediaFolderID, &stats.RootPath, &stats.PodcastFileDetails, &collectionID, &details); err != nil {
 			return err
+		}
+		stats.OldestModifiedAt, stats.NewestModifiedAt, stats.ScannedAt = oldest.Time, newest.Time, scanned.Time
+		if details != nil {
+			stats.PodcastMatch = &models.PodcastShow{ID: collectionID, PodcastShowDetails: *details}
 		}
 		byID[id].AudiobookFiles = &stats
 		byID[id].AudiobookDurationSeconds = duration

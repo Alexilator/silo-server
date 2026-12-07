@@ -3720,6 +3720,12 @@
       "value": "Solo el anfitrión"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Término de búsqueda"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

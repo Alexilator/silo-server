@@ -3720,6 +3720,12 @@
       "value": "Samo domaćin"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Pojam za pretraživanje"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

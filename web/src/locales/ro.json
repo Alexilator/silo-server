@@ -3720,6 +3720,12 @@
       "value": "Doar gazda"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Termen de căutare"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

@@ -134,14 +134,22 @@ type ReportedPlay struct {
 	Details LocalSessionDetails
 }
 
+// PodcastSessionDisplay keeps the publisher and cover presence at playback time.
+// Cover URLs are always resolved from the authorized item, never from a client path.
+type PodcastSessionDisplay struct {
+	Author   string `json:"author"`
+	HasCover bool   `json:"hasCover"`
+}
+
 // LocalSessionDetails are the fields of a client's local session that
 // Audiobookshelf stores with it and returns in its session reads.
 type LocalSessionDetails struct {
-	LibraryID    string
-	EpisodeTitle string
-	DeviceInfo   json.RawMessage // the Audiobookshelf deviceInfo object
-	MediaPlayer  string
-	PlayMethod   int
+	LibraryID      string
+	EpisodeTitle   string
+	PodcastDisplay *PodcastSessionDisplay
+	DeviceInfo     json.RawMessage // the Audiobookshelf deviceInfo object
+	MediaPlayer    string
+	PlayMethod     int
 	// StartTimeSeconds is the position the client's session started at.
 	StartTimeSeconds float64
 	// DurationSeconds is the book's duration.
@@ -207,6 +215,7 @@ type ABSPlaybackSession struct {
 	ContentID              string
 	EpisodeID              string
 	EpisodeTitle           string
+	PodcastDisplay         *PodcastSessionDisplay
 	MediaFileID            *int
 	TimeListeningSeconds   int
 	CurrentPositionSeconds float64

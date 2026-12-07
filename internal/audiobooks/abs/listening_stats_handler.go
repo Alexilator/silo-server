@@ -465,6 +465,12 @@ func sessionJSON(s ABSPlaybackSession, item *models.MediaItem, baseURL string) p
 		out.CoverPath = itemCoverPath(item, "")
 		if item.Type == models.MediaTypePodcast {
 			out.DisplayTitle = cmp.Or(s.EpisodeTitle, item.Title)
+			if display := s.PodcastDisplay; display != nil {
+				out.DisplayAuthor = display.Author
+				if !display.HasCover {
+					out.CoverPath = nil
+				}
+			}
 		}
 	}
 	if s.MediaPlayer != "" {

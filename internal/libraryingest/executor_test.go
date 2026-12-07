@@ -187,6 +187,40 @@ type finalizeRecordingScanner struct {
 	finalizeCalls atomic.Int64
 }
 
+func TestPodcastIngestMatchesUnchangedShowsInScope(t *testing.T) {
+	folder := &models.MediaFolder{ID: 5, Type: "podcasts", Paths: []string{"/podcasts"}}
+	matcher := &retryRecordingMatcher{}
+	scanned := &scanner.ScanResult{Unchanged: 1}
+	exec := NewExecutor(&settleStubScanner{result: scanned}, matcher, nil, nil, nil, nil)
+	var scopes []string
+	exec.SetPodcastMatcher(func(_ context.Context, folderID int, scope string) (int, error) {
+		if folderID != folder.ID {
+			t.Fatalf("matched library %d, want %d", folderID, folder.ID)
+		}
+		scopes = append(scopes, scope)
+		return 1, nil
+	})
+	for _, path := range []string{"/podcasts", "/podcasts/Field Notes", "/podcasts/Field Notes/Pilot.mp3"} {
+		var result *Result
+		var err error
+		switch path {
+		case "/podcasts":
+			result, err = exec.IngestFolder(t.Context(), folder)
+		case "/podcasts/Field Notes":
+			result, err = exec.IngestSubtree(t.Context(), folder, path)
+		default:
+			result, err = exec.IngestFile(t.Context(), folder, path)
+		}
+		if err != nil || result.ScanResult != scanned || result.MatchedFiles != 1 || len(scopes) != 1 || scopes[0] != path {
+			t.Fatalf("ingest %s: result=%+v scopes=%v error=%v", path, result, scopes, err)
+		}
+		scopes = nil
+	}
+	if matcher.processAllCalls.Load() != 0 || matcher.retryCalls.Load() != 0 {
+		t.Fatal("podcast scan sent episodes to the video matcher")
+	}
+}
+
 func (s *finalizeRecordingScanner) ScanFolder(context.Context, *models.MediaFolder) (*scanner.ScanResult, error) {
 	return &scanner.ScanResult{}, nil
 }

@@ -3687,6 +3687,12 @@
       "value": "Csak a házigazda"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "Keresőkifejezés"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,

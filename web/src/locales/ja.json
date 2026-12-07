@@ -3662,6 +3662,12 @@
       "value": "ホストのみ"
     }
   ],
+  "shell.searchIntent.term": [
+    {
+      "type": 0,
+      "value": "検索語句"
+    }
+  ],
   "shuffle.nothingToPlay": [
     {
       "type": 0,
